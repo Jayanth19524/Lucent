@@ -214,9 +214,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenu
         }
         updateRefresh()
         NotificationCenter.default.addObserver(forName: NSWindow.didChangeScreenNotification, object: window, queue: .main) { _ in updateRefresh() }
-        NotificationCenter.default.addObserver(forName: NSWindow.didChangeOcclusionStateNotification, object: window, queue: .main) { [weak self] _ in
+        // Pause drawing only when the window truly can't be seen (minimized, or Lucent hidden). macOS's
+        // occlusion signal also fired while a full-screen Lucent was in plain view, freezing the picture.
+        let updateVisible = { [weak self] in
             guard let self else { return }
-            self.renderer.isVisible = self.window.occlusionState.contains(.visible)
+            self.renderer.isVisible = !self.window.isMiniaturized && !NSApp.isHidden
+        }
+        for name in [NSWindow.didMiniaturizeNotification, NSWindow.didDeminiaturizeNotification] {
+            NotificationCenter.default.addObserver(forName: name, object: window, queue: .main) { _ in updateVisible() }
+        }
+        for name in [NSApplication.didHideNotification, NSApplication.didUnhideNotification] {
+            NotificationCenter.default.addObserver(forName: name, object: nil, queue: .main) { _ in updateVisible() }
         }
         statsTimer = Timer.scheduledTimer(withTimeInterval: 0.5, repeats: true) { [weak self] _ in self?.refreshStats(); self?.checkSignal(); self?.autoDump() }
 
