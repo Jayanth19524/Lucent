@@ -29,6 +29,7 @@ struct PresentParams {
     float2 rectSize;
     float  sharpness;    // 0…1
     float  splitX;       // compare divider in drawable pixels, < 0 = off
+    float  shadows;      // 0…1 shadow detail lift (black level stays black, mid-tones and highlights unchanged)
     float4 marker;       // frame marker colour (top block), alpha 0 = off
     float4 markerKind;   // generated/real colour (bottom block)
 };
@@ -72,6 +73,12 @@ kernel void present(texture2d<float, access::sample> enhanced [[texture(0)]],
         float3 amount = sqrt(saturate(min(mn, 1.0 - mx) / max(mx, 1e-4)));
         float3 wgt = -amount * mix(0.05, 0.2, p.sharpness);
         c = clamp((c + wgt * (n + so + e + w)) / (1.0 + 4.0 * wgt), mn, mx);
+    }
+    if (p.shadows > 0.0) {
+        // Like a monitor's "black equalizer": raise near-black detail so dark scenes and calibration
+        // symbols stay visible on bright, deep-black screens. Fades out by 40% brightness.
+        float3 lifted = pow(max(c, 0.0), float3(1.0 / (1.0 + 2.0 * p.shadows)));
+        c = mix(c, lifted, 1.0 - smoothstep(0.0, 0.4, c));
     }
     outTex.write(float4(c, 1), gid);
 }

@@ -8,6 +8,7 @@ import ImageIO
 struct EnhanceSettings {
     var upscale = true
     var sharpness: Float = 0.5
+    var shadows: Float = 0       // 0…1 shadow detail lift
     var compare = false
     var frameGen = true
     var aiFrameGen = true
@@ -39,7 +40,7 @@ struct StatsSnapshot {
 struct PaceSample { var gapMs: Float; var generated: Bool }
 
 private struct YUVParams { var fullRange: UInt32; var bt601: UInt32 }
-private struct PresentParams { var rectOrigin: SIMD2<Float>; var rectSize: SIMD2<Float>; var sharpness: Float; var splitX: Float; var marker: SIMD4<Float>; var markerKind: SIMD4<Float> }
+private struct PresentParams { var rectOrigin: SIMD2<Float>; var rectSize: SIMD2<Float>; var sharpness: Float; var splitX: Float; var shadows: Float; var marker: SIMD4<Float>; var markerKind: SIMD4<Float> }
 
 /// Renders each frame the moment it arrives (no display-link wait) to keep latency low.
 final class Renderer {
@@ -57,6 +58,7 @@ final class Renderer {
     private var _visible = true
     private var frames: [MTLTexture] = []       // ring of real frames (RGB)
     private var currIdx = -1, prevIdx = -1
+    private var lastCapIdx = -1                  // the previous captured frame (new or repeat), for per-frame change
     private var currCaptureTime = 0.0
     private var uniqueHistory: [Bool] = []
     private var diffHistory: [Int] = []   // changed sample points per captured frame, newest last
@@ -255,13 +257,13 @@ final class Renderer {
         // 1. Capture buffer (zero-copy wrap) → RGB into a free slot of our 3-frame ring,
         //    and compare it with the last real frame to find the console's repeated frames.
         if frames.first.map({ $0.width != width || $0.height != height }) ?? true {
-            frames = (0..<3).map { _ in
+            frames = (0..<4).map { _ in
                 var slot: MTLTexture?
                 return texture(&slot, width: width, height: height, format: .rgba8Unorm, usage: [.shaderRead, .shaderWrite])
             }
-            currIdx = -1; prevIdx = -1; showPlan = []; uniqueHistory = []; diffHistory = []
+            currIdx = -1; prevIdx = -1; lastCapIdx = -1; showPlan = []; uniqueHistory = []; diffHistory = []
         }
-        let newIdx = (0..<3).first { $0 != currIdx && $0 != prevIdx }!
+        let newIdx = (0..<4).first { $0 != currIdx && $0 != prevIdx && $0 != lastCapIdx }!
         let frame = frames[newIdx]
         guard let prepare = queue.makeCommandBuffer(), let encoder = prepare.makeComputeCommandEncoder() else { return }
         switch format {
@@ -285,13 +287,17 @@ final class Renderer {
         default:
             encoder.endEncoding(); return
         }
-        let diffCounter = diffBuffer.contents().bindMemory(to: UInt32.self, capacity: 1)
-        diffCounter.pointee = 0
+        // Two counts: change since the previous captured frame (a repeat shows only capture noise), and
+        // change since the last frame taken as new (catches slow fades that change little per frame).
+        let diffCounter = diffBuffer.contents().bindMemory(to: UInt32.self, capacity: 4)
+        diffCounter[0] = 0; diffCounter[2] = 0
         if currIdx >= 0 {
             encoder.setComputePipelineState(diffPipeline)
-            encoder.setTextures([frame, frames[currIdx]], range: 0..<2)
-            encoder.setBuffer(diffBuffer, offset: 0, index: 0)
-            dispatch(encoder, diffPipeline, width: (width + 3) / 4, height: (height + 3) / 4)
+            for (ref, offset) in [(lastCapIdx >= 0 ? lastCapIdx : currIdx, 0), (currIdx, 8)] {
+                encoder.setTextures([frame, frames[ref]], range: 0..<2)
+                encoder.setBuffer(diffBuffer, offset: offset, index: 0)
+                dispatch(encoder, diffPipeline, width: (width + 1) / 2, height: (height + 1) / 2)
+            }
         }
         encoder.endEncoding()
         prepare.commit()
@@ -299,20 +305,21 @@ final class Renderer {
         addGPUTime(prepare)
 
         // 2. Pace: real new frame → show the generated in-between first, the real one on the next repeat.
-        // Repeats differ only by capture noise (typically 0–150 changed sample points). Calm scenes (standing
-        // still, an in-game TV) change only a few hundred points per real frame, so a fixed 2.5% bar missed
-        // them and the picture stuttered. The bar follows the measured noise instead: the low end of the
-        // recent diffs is the repeats' noise (at 30 fps on a 60 Hz signal half the frames are repeats).
-        let samples = ((width + 3) / 4) * ((height + 3) / 4)
-        let diff = Int(diffCounter.pointee)
-        diffHistory.append(diff)
+        // A repeat differs from the frame before it only by capture noise. Tiny real changes (a slider moving,
+        // a digit changing, an in-game TV in a calm scene) must still count as new, or the picture freezes on
+        // a stale frame. So the bar follows the measured noise: the low end of the recent per-frame changes
+        // is the repeats' noise (at 30 fps on a 60 Hz signal half the frames are repeats).
+        let samples = ((width + 1) / 2) * ((height + 1) / 2)
+        let step = Int(diffCounter[0]), sinceNew = Int(diffCounter[2])
+        diffHistory.append(step)
         if diffHistory.count > 60 { diffHistory.removeFirst() }
         let noise = diffHistory.count >= 12 ? diffHistory.sorted()[diffHistory.count / 5] : samples / 400
-        // Noise is capped (repeats measured at most ~150 points at 1080p) so a game running at the full signal
-        // rate, where every frame is new, can't push the bar up and get its calm frames taken for repeats.
-        let threshold = min(samples / 40, max(samples / 2000, 4 * min(noise, samples / 850) + 32))
-        let isNew = currIdx < 0 || diff > threshold
-        stateLock.withLock { recentDiffs.append(Int(diffCounter.pointee)); if recentDiffs.count > 12 { recentDiffs.removeFirst() } }
+        // Noise is capped so a game running at the full signal rate, where every frame is new, can't push
+        // the bar up and get its calm frames taken for repeats.
+        let threshold = min(samples / 40, max(samples / 40000, 3 * min(noise, samples / 850) + 12))
+        let isNew = currIdx < 0 || step > threshold || sinceNew > max(threshold * 2, samples / 4000)
+        lastCapIdx = newIdx
+        stateLock.withLock { recentDiffs.append(step); if recentDiffs.count > 12 { recentDiffs.removeFirst() } }
         uniqueHistory.append(isNew)
         if uniqueHistory.count > 60 { uniqueHistory.removeFirst() }
         let uniqueRatio = Double(uniqueHistory.filter { $0 }.count) / Double(uniqueHistory.count)
@@ -455,7 +462,7 @@ final class Renderer {
         var params = PresentParams(
             rectOrigin: SIMD2(Float(rectX), Float(rectY)), rectSize: SIMD2(Float(rectW), Float(rectH)),
             sharpness: settings.sharpness, splitX: settings.compare ? Float(rectX) + Float(rectW) / 2 : -1,
-            marker: .zero, markerKind: .zero)
+            shadows: settings.shadows, marker: .zero, markerKind: .zero)
         let isGenerated = shownCaptureTime == nil
         if showMarkers {
             // Frame markers for an outside check (e.g. a phone's slow-motion video): the top block steps

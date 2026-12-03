@@ -123,12 +123,12 @@ enum PlayMode: Int, CaseIterable {
         case .smooth60: s.frameGen = true; s.aiFrameGen = true; s.fps120 = false; s.upscale = true
         case .smooth120: s.frameGen = true; s.aiFrameGen = true; s.fps120 = true; s.upscale = true
         case .fastResponse: s.frameGen = false; s.upscale = true
-        case .original: s.frameGen = false; s.upscale = false; s.sharpness = 0
+        case .original: s.frameGen = false; s.upscale = false; s.sharpness = 0; s.shadows = 0
         }
         if self != .original && s.sharpness == 0 { s.sharpness = 0.5 }
     }
     static func current(_ s: EnhanceSettings) -> PlayMode? {
-        if !s.upscale && !s.frameGen && s.sharpness == 0 { return .original }
+        if !s.upscale && !s.frameGen && s.sharpness == 0 && s.shadows == 0 { return .original }
         if !s.frameGen && s.upscale { return .fastResponse }
         if s.frameGen && s.aiFrameGen && s.upscale { return s.fps120 ? .smooth120 : .smooth60 }
         return nil
@@ -188,6 +188,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenu
         var s = EnhanceSettings()
         if defaults.object(forKey: "upscale") != nil { s.upscale = defaults.bool(forKey: "upscale") }
         if defaults.object(forKey: "sharpness") != nil { s.sharpness = defaults.float(forKey: "sharpness") }
+        s.shadows = defaults.float(forKey: "shadows")
         if defaults.object(forKey: "frameGen") != nil { s.frameGen = defaults.bool(forKey: "frameGen") }
         if defaults.object(forKey: "aiFrameGen") != nil { s.aiFrameGen = defaults.bool(forKey: "aiFrameGen") }
         s.fps120 = defaults.bool(forKey: "fps120")
@@ -524,6 +525,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenu
         defer { refreshSettings() }
         defaults.set(s.upscale, forKey: "upscale")
         defaults.set(s.sharpness, forKey: "sharpness")
+        defaults.set(s.shadows, forKey: "shadows")
         defaults.set(s.frameGen, forKey: "frameGen")
         defaults.set(s.aiFrameGen, forKey: "aiFrameGen")
         defaults.set(s.fps120, forKey: "fps120")
@@ -619,7 +621,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenu
 
     // MARK: Settings window
 
-    private enum Setting: Int { case mode = 1, resolution, upscale, sharpness, frameGen, engine, fps120, compare, vsync, stats, graph, markers }
+    private enum Setting: Int { case mode = 1, resolution, upscale, sharpness, shadows, frameGen, engine, fps120, compare, vsync, stats, graph, markers }
 
     @objc private func showSettings() {
         if settingsPanel == nil { buildSettings() }
@@ -657,6 +659,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenu
         slider.isContinuous = true
         slider.widthAnchor.constraint(equalToConstant: 200).isActive = true
         settingsControls[Setting.sharpness.rawValue] = slider
+        let shadowSlider = NSSlider(value: 0, minValue: 0, maxValue: 1, target: self, action: #selector(settingChanged(_:)))
+        shadowSlider.tag = Setting.shadows.rawValue
+        shadowSlider.isContinuous = true
+        shadowSlider.widthAnchor.constraint(equalToConstant: 200).isActive = true
+        settingsControls[Setting.shadows.rawValue] = shadowSlider
+        let shadowNote = NSTextField(wrappingLabelWithString: "Brings out detail in dark scenes. Blacks stay black.")
+        shadowNote.font = .systemFont(ofSize: 11); shadowNote.textColor = .secondaryLabelColor
         let mn = note(), rn = note()
         modeNote = mn; resNoteLabel = rn
 
@@ -669,6 +678,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenu
             [empty, rn],
             [NSTextField(labelWithString: "Upscale (MetalFX)"), toggle(.upscale)],
             [NSTextField(labelWithString: "Sharpness"), slider],
+            [NSTextField(labelWithString: "Shadow detail"), shadowSlider],
+            [empty, shadowNote],
             [header("Frame generation"), empty],
             [NSTextField(labelWithString: "Frame generation"), toggle(.frameGen)],
             [NSTextField(labelWithString: "Engine"), popup(.engine, ["AI (RIFE)", "Fast"])],
@@ -718,6 +729,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenu
         case .resolution: setResolution((sender as! NSPopUpButton).indexOfSelectedItem)
         case .upscale: update { $0.upscale = on }
         case .sharpness: let v = Float((sender as! NSSlider).doubleValue); update { $0.sharpness = (v * 20).rounded() / 20 }
+        case .shadows: let v = Float((sender as! NSSlider).doubleValue); update { $0.shadows = (v * 20).rounded() / 20 }
         case .frameGen: update { $0.frameGen = on }
         case .engine: let ai = (sender as! NSPopUpButton).indexOfSelectedItem == 0; update { $0.aiFrameGen = ai }
         case .fps120:
@@ -752,6 +764,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenu
         resNoteLabel?.stringValue = resolutionNote
         set(.upscale, s.upscale)
         (settingsControls[Setting.sharpness.rawValue] as? NSSlider)?.doubleValue = Double(s.sharpness)
+        (settingsControls[Setting.shadows.rawValue] as? NSSlider)?.doubleValue = Double(s.shadows)
         set(.frameGen, s.frameGen)
         (settingsControls[Setting.engine.rawValue] as? NSPopUpButton)?.selectItem(at: s.aiFrameGen ? 0 : 1)
         settingsControls[Setting.engine.rawValue]?.isEnabled = s.frameGen
@@ -775,6 +788,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenu
         if let src = source {
             var name = src.displayName
             if let dev = src as? CaptureDeviceSource, !dev.modeDescription.isEmpty { name += " (\(dev.modeDescription))" }
+            if let dev = src as? CaptureDeviceSource, !dev.signalDescription.isEmpty, logStats { name += " · \(dev.signalDescription)" }
             lines.append(name)
         } else {
             lines.append("No source")

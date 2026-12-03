@@ -23,6 +23,9 @@ final class CaptureDeviceSource: NSObject, FrameSource, AVCaptureVideoDataOutput
     var frameHandler: ((CVPixelBuffer, Double) -> Void)?
     var displayName: String { device.localizedName }
     private(set) var modeDescription = ""
+    /// Developer aid: capture format and the darkest/brightest luma codes seen (1 frame per second).
+    private(set) var signalDescription = ""
+    private var probeCount = 0
 
     private let session = AVCaptureSession()
     private let queue = DispatchQueue(label: "lucent.capture", qos: .userInteractive)
@@ -130,8 +133,29 @@ final class CaptureDeviceSource: NSObject, FrameSource, AVCaptureVideoDataOutput
         queue.async { self.session.stopRunning() }
     }
 
+    private func probeLuma(_ pb: CVPixelBuffer) {
+        func fourcc(_ v: OSType) -> String { String((0..<4).map { Character(UnicodeScalar(UInt8((v >> (24 - UInt32($0) * 8)) & 0xff))) }) }
+        let code = fourcc(CVPixelBufferGetPixelFormatType(pb))
+        let native = fourcc(CMFormatDescriptionGetMediaSubType(device.activeFormat.formatDescription))
+        guard CVPixelBufferIsPlanar(pb), CVPixelBufferLockBaseAddress(pb, .readOnly) == kCVReturnSuccess else {
+            signalDescription = "card \(native) → \(code)"; return
+        }
+        defer { CVPixelBufferUnlockBaseAddress(pb, .readOnly) }
+        guard let base = CVPixelBufferGetBaseAddressOfPlane(pb, 0)?.assumingMemoryBound(to: UInt8.self) else { return }
+        let w = CVPixelBufferGetWidthOfPlane(pb, 0), h = CVPixelBufferGetHeightOfPlane(pb, 0), row = CVPixelBufferGetBytesPerRowOfPlane(pb, 0)
+        var lo = 255, hi = 0
+        var hist = [Int](repeating: 0, count: 32)
+        for y in stride(from: 0, to: h, by: 4) { for x in stride(from: 0, to: w, by: 4) {
+            let v = Int(base[y * row + x]); lo = min(lo, v); hi = max(hi, v); if v < 32 { hist[v] += 1 }
+        } }
+        let dark = hist.enumerated().filter { $0.element > 0 }.map { "\($0.offset):\($0.element)" }.joined(separator: " ")
+        signalDescription = "card \(native) → \(code) · luma codes \(lo)–\(hi) · dark [\(dark)]"
+    }
+
     func captureOutput(_ output: AVCaptureOutput, didOutput sampleBuffer: CMSampleBuffer, from connection: AVCaptureConnection) {
         guard let pixelBuffer = CMSampleBufferGetImageBuffer(sampleBuffer) else { return }
+        probeCount += 1
+        if probeCount % 60 == 1 { probeLuma(pixelBuffer) }
         let pts = CMSampleBufferGetPresentationTimeStamp(sampleBuffer)
         let hostPts = CMSyncConvertTime(pts, from: session.synchronizationClock ?? CMClockGetHostTimeClock(), to: CMClockGetHostTimeClock())
         frameHandler?(pixelBuffer, CMTimeGetSeconds(hostPts))

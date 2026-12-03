@@ -27,6 +27,7 @@ or choose Lucent → Settings… (⌘,). Changes apply instantly and are remembe
 | Mode | **Smooth 60** (AI frame gen 30 → 60, sharpest; default) · **Smooth 120** (30 → 120, needs a 120 Hz screen) · **Fast Response** (no frame gen, lowest delay) · **Original** (untouched capture) |
 | Resolution | 1080p (lightest; matches the capture card) · 1440p · 4K · full screen resolution |
 | Upscale (MetalFX), Sharpness | Picture clean-up |
+| Shadow detail | Lifts near-black detail (like a monitor's black equalizer) so dark scenes and in-game brightness symbols stay visible on deep-black screens such as the MacBook's; blacks stay black |
 | Frame generation, Engine, 120 fps output | Fine control behind the modes |
 | V-Sync, Compare with original | Display |
 | Stats, Frame pacing graph, Frame markers | Overlays, off at every launch so nothing covers the game |

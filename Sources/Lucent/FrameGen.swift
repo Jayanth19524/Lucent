@@ -17,14 +17,15 @@ kernel void copy_rgb(texture2d<float, access::read>  src [[texture(0)]],
     dst.write(float4(src.read(gid).rgb, 1), gid);
 }
 
-// Counts sample points (every 4th pixel) that changed between two frames.
-// The PS5 repeats each frame of a 30 fps game on its 60 Hz signal; repeats count ~0.
+// Counts sample points (every 2nd pixel each way) that changed between two frames. Dense enough to see
+// a slider knob or a changed digit. The PS5 repeats each frame of a 30 fps game on its 60 Hz signal;
+// repeats count ~0 (capture noise only).
 kernel void frame_diff(texture2d<float, access::read> a [[texture(0)]],
                        texture2d<float, access::read> b [[texture(1)]],
                        device atomic_uint *changed [[buffer(0)]],
                        uint2 gid [[thread_position_in_grid]])
 {
-    uint2 p = gid * 4 + 2;
+    uint2 p = gid * 2 + 1;
     if (p.x >= a.get_width() || p.y >= a.get_height()) return;
     float3 d = abs(a.read(p).rgb - b.read(p).rgb);
     if (max(d.r, max(d.g, d.b)) > 10.0 / 255.0) atomic_fetch_add_explicit(changed, 1, memory_order_relaxed);
