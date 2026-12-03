@@ -111,7 +111,7 @@ Latency runs from the card's driver timestamp to on screen; the card's own HDMI�
 - `LUCENT_DUMP_EVERY` sampling writes PNGs on a GPU callback thread and causes hitches; developer use only.
 - 120 fps mode: the ¼ and ¾ frames reuse the halfway motion, so fast arcs (a running character's
   hands, very fast camera turns) can look slightly soft or doubled. 60 fps mode is not affected.
-- Adds one signal frame (~17 ms) of delay while generating: great for story games, turn it off (G) for competitive play.
+- Adds one signal frame (~17 ms) of delay while generating: great for story games, pick the Fast Response mode for competitive play.
 
 ## Next
 
