@@ -59,6 +59,7 @@ final class Renderer {
     private var currIdx = -1, prevIdx = -1
     private var currCaptureTime = 0.0
     private var uniqueHistory: [Bool] = []
+    private var diffHistory: [Int] = []   // changed sample points per captured frame, newest last
     private var interpTextures: [MTLTexture] = []
     private var showPlan: [Float] = []           // pictures still to show for the current game frame (1 = real)
     private var flowFresh = false                // motion for the current frame pair already estimated
@@ -258,7 +259,7 @@ final class Renderer {
                 var slot: MTLTexture?
                 return texture(&slot, width: width, height: height, format: .rgba8Unorm, usage: [.shaderRead, .shaderWrite])
             }
-            currIdx = -1; prevIdx = -1; showPlan = []; uniqueHistory = []
+            currIdx = -1; prevIdx = -1; showPlan = []; uniqueHistory = []; diffHistory = []
         }
         let newIdx = (0..<3).first { $0 != currIdx && $0 != prevIdx }!
         let frame = frames[newIdx]
@@ -298,9 +299,19 @@ final class Renderer {
         addGPUTime(prepare)
 
         // 2. Pace: real new frame → show the generated in-between first, the real one on the next repeat.
-        // Capture noise changes ~1% of sample points between repeats; a real new frame changes far more.
+        // Repeats differ only by capture noise (typically 0–150 changed sample points). Calm scenes (standing
+        // still, an in-game TV) change only a few hundred points per real frame, so a fixed 2.5% bar missed
+        // them and the picture stuttered. The bar follows the measured noise instead: the low end of the
+        // recent diffs is the repeats' noise (at 30 fps on a 60 Hz signal half the frames are repeats).
         let samples = ((width + 3) / 4) * ((height + 3) / 4)
-        let isNew = currIdx < 0 || Int(diffCounter.pointee) > samples / 40
+        let diff = Int(diffCounter.pointee)
+        diffHistory.append(diff)
+        if diffHistory.count > 60 { diffHistory.removeFirst() }
+        let noise = diffHistory.count >= 12 ? diffHistory.sorted()[diffHistory.count / 5] : samples / 400
+        // Noise is capped (repeats measured at most ~150 points at 1080p) so a game running at the full signal
+        // rate, where every frame is new, can't push the bar up and get its calm frames taken for repeats.
+        let threshold = min(samples / 40, max(samples / 2000, 4 * min(noise, samples / 850) + 32))
+        let isNew = currIdx < 0 || diff > threshold
         stateLock.withLock { recentDiffs.append(Int(diffCounter.pointee)); if recentDiffs.count > 12 { recentDiffs.removeFirst() } }
         uniqueHistory.append(isNew)
         if uniqueHistory.count > 60 { uniqueHistory.removeFirst() }
