@@ -17,18 +17,21 @@ kernel void copy_rgb(texture2d<float, access::read>  src [[texture(0)]],
     dst.write(float4(src.read(gid).rgb, 1), gid);
 }
 
-// Counts sample points (every 2nd pixel each way) that changed between two frames. Dense enough to see
-// a slider knob or a changed digit. The PS5 repeats each frame of a 30 fps game on its 60 Hz signal;
-// repeats count ~0 (capture noise only).
+// Counts 2×2 blocks whose brightness changed between two frames. Averaging the block hides the capture
+// card's ±1-code noise, so the bar can sit low enough to see a dark scene move by a few codes (a game's
+// brightness slider moves near-black by ~3 codes per step). The PS5 repeats each frame of a 30 fps game
+// on its 60 Hz signal; repeats count ~0.
 kernel void frame_diff(texture2d<float, access::read> a [[texture(0)]],
                        texture2d<float, access::read> b [[texture(1)]],
                        device atomic_uint *changed [[buffer(0)]],
                        uint2 gid [[thread_position_in_grid]])
 {
-    uint2 p = gid * 2 + 1;
-    if (p.x >= a.get_width() || p.y >= a.get_height()) return;
-    float3 d = abs(a.read(p).rgb - b.read(p).rgb);
-    if (max(d.r, max(d.g, d.b)) > 10.0 / 255.0) atomic_fetch_add_explicit(changed, 1, memory_order_relaxed);
+    uint2 p = gid * 2;
+    if (p.x + 1 >= a.get_width() || p.y + 1 >= a.get_height()) return;
+    float3 sa = a.read(p).rgb + a.read(p + uint2(1, 0)).rgb + a.read(p + uint2(0, 1)).rgb + a.read(p + uint2(1, 1)).rgb;
+    float3 sb = b.read(p).rgb + b.read(p + uint2(1, 0)).rgb + b.read(p + uint2(0, 1)).rgb + b.read(p + uint2(1, 1)).rgb;
+    float3 d = abs(sa - sb) * 0.25;
+    if (max(d.r, max(d.g, d.b)) > 2.9 / 255.0) atomic_fetch_add_explicit(changed, 1, memory_order_relaxed);
 }
 
 // Luma at half resolution (bilinear tap at a 2×2 block centre = box average).
