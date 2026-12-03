@@ -1,0 +1,530 @@
+import AppKit
+import ImageIO
+import AVFoundation
+import ScreenCaptureKit
+
+// MARK: - Views
+
+/// Layer-hosting view whose backing layer is the CAMetalLayer the renderer draws into.
+final class MetalView: NSView {
+    let metalLayer = CAMetalLayer()
+    override init(frame: NSRect) {
+        super.init(frame: frame)
+        wantsLayer = true
+        metalLayer.backgroundColor = NSColor.black.cgColor
+    }
+    required init?(coder: NSCoder) { fatalError() }
+    override func makeBackingLayer() -> CALayer { metalLayer }
+    override var isOpaque: Bool { true }
+    override func layout() { super.layout(); updateDrawableSize() }
+    override func viewDidChangeBackingProperties() { super.viewDidChangeBackingProperties(); updateDrawableSize() }
+    /// Largest picture Lucent renders (nil = the screen's full pixel size). The window still fills the
+    /// screen; macOS scales the picture up, which costs nothing. 1080p matches the capture card.
+    var maxOutput: CGSize? = CGSize(width: 1920, height: 1080) { didSet { updateDrawableSize() } }
+    private func updateDrawableSize() {
+        let scale = window?.backingScaleFactor ?? 2
+        var w = bounds.width * scale, h = bounds.height * scale
+        if let cap = maxOutput, w > 0, h > 0 {
+            // Cap the picture (a 16:9 game frame fitted in the view), not the view: letterbox bars are free.
+            let pictureW = min(w, h * cap.width / cap.height)
+            let f = min(1, cap.width / pictureW)
+            w = (w * f).rounded(); h = (h * f).rounded()
+        }
+        metalLayer.contentsScale = scale
+        metalLayer.drawableSize = CGSize(width: max(1, w), height: max(1, h))
+    }
+}
+
+/// Live frame-time graph: one bar per frame that reached the screen. Even bars = smooth motion.
+final class PacingGraphView: NSView {
+    var samples: [PaceSample] = [] { didSet { needsDisplay = true } }
+    override var isFlipped: Bool { false }
+
+    /// Summary for the graph title and the stats log.
+    static func summary(_ samples: [PaceSample]) -> (text: String, even: Double, target: Double)? {
+        guard samples.count >= 20 else { return nil }
+        let sorted = samples.map { Double($0.gapMs) }.sorted()
+        let target = sorted[sorted.count / 2]
+        let even = Double(samples.filter { abs(Double($0.gapMs) - target) <= 2 }.count) / Double(samples.count) * 100
+        let generated = Double(samples.filter(\.generated).count) / Double(samples.count) * 100
+        let worst = sorted.last ?? 0
+        let text = String(format: "Frame pacing   %.0f fps · %.1f%% even (±2 ms of %.1f ms) · generated %.0f%% · worst %.1f ms",
+                          1000 / max(target, 1), even, target, generated, worst)
+        return (text, even, target)
+    }
+
+    override func draw(_ dirtyRect: NSRect) {
+        NSColor.black.withAlphaComponent(0.65).setFill()
+        NSBezierPath(roundedRect: bounds, xRadius: 6, yRadius: 6).fill()
+        let plot = bounds.insetBy(dx: 10, dy: 10).offsetBy(dx: 0, dy: -8)
+        let plotRect = NSRect(x: plot.minX, y: plot.minY + 8, width: plot.width, height: plot.height - 18)
+        let maxMs: CGFloat = 50
+        func y(_ ms: CGFloat) -> CGFloat { plotRect.minY + min(ms, maxMs) / maxMs * plotRect.height }
+        let info = Self.summary(samples)
+        // Guide lines: 8.3 ms (120 fps), 16.7 ms (60 fps), 33.3 ms (30 fps).
+        for (ms, label) in [(8.33, "120"), (16.67, "60"), (33.33, "30")] {
+            NSColor.white.withAlphaComponent(0.18).setFill()
+            NSRect(x: plotRect.minX, y: y(ms), width: plotRect.width, height: 1).fill()
+            (label + " fps" as NSString).draw(at: NSPoint(x: plotRect.maxX - 40, y: y(ms) + 1),
+                withAttributes: [.font: NSFont.monospacedSystemFont(ofSize: 9, weight: .regular), .foregroundColor: NSColor.white.withAlphaComponent(0.5)])
+        }
+        let barW = plotRect.width / 240
+        for (i, s) in samples.enumerated() {
+            let off = info.map { abs(Double(s.gapMs) - $0.target) > 2 } ?? false
+            (off ? NSColor.systemRed : s.generated ? NSColor.systemTeal : NSColor.white).setFill()
+            let x = plotRect.maxX - CGFloat(samples.count - i) * barW
+            NSRect(x: x, y: plotRect.minY, width: max(1, barW - 0.5), height: y(CGFloat(s.gapMs)) - plotRect.minY).fill()
+        }
+        let title = info?.text ?? "Frame pacing   waiting for frames…"
+        (title as NSString).draw(at: NSPoint(x: bounds.minX + 10, y: bounds.maxY - 18),
+            withAttributes: [.font: NSFont.monospacedSystemFont(ofSize: 11, weight: .medium), .foregroundColor: NSColor.white])
+        ("white = real game frame · teal = generated · red = off-beat" as NSString).draw(at: NSPoint(x: bounds.minX + 10, y: bounds.minY + 4),
+            withAttributes: [.font: NSFont.systemFont(ofSize: 9), .foregroundColor: NSColor.white.withAlphaComponent(0.6)])
+    }
+}
+
+private func makeLabel(size: CGFloat) -> NSTextField {
+    let label = NSTextField(labelWithString: "")
+    label.font = .monospacedSystemFont(ofSize: size, weight: .medium)
+    label.textColor = .white
+    label.wantsLayer = true
+    label.layer?.backgroundColor = NSColor.black.withAlphaComponent(0.6).cgColor
+    label.layer?.cornerRadius = 6
+    label.maximumNumberOfLines = 0
+    label.translatesAutoresizingMaskIntoConstraints = false
+    return label
+}
+
+// MARK: - App
+
+final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenuItemValidation, NSWindowDelegate {
+    private var window: NSWindow!
+    private let metalView = MetalView(frame: NSRect(x: 0, y: 0, width: 1280, height: 720))
+    private let statsLabel = makeLabel(size: 12)
+    private let pacingGraph = PacingGraphView()
+    private var graphTimer: Timer?
+    private let messageLabel = makeLabel(size: 15)
+    private var renderer: Renderer!
+    private var source: FrameSource?
+    private var statsTimer: Timer?
+    private var startRequestedAt = 0.0
+    private var sourceStartedAt = 0.0      // when the current source started successfully (0 = not running)
+    private var lastRestart = 0.0
+    private var noSignal = false
+    private let sourceMenu = NSMenu(title: "Source")
+    private let defaults = UserDefaults.standard
+
+    func applicationDidFinishLaunching(_ notification: Notification) {
+        do { renderer = try Renderer(layer: metalView.metalLayer) } catch {
+            FileHandle.standardError.write("Lucent: startup failed: \(error)\n".data(using: .utf8)!)
+            NSAlert(error: error).runModal(); NSApp.terminate(nil); return
+        }
+        var s = EnhanceSettings()
+        if defaults.object(forKey: "upscale") != nil { s.upscale = defaults.bool(forKey: "upscale") }
+        if defaults.object(forKey: "sharpness") != nil { s.sharpness = defaults.float(forKey: "sharpness") }
+        if defaults.object(forKey: "frameGen") != nil { s.frameGen = defaults.bool(forKey: "frameGen") }
+        if defaults.object(forKey: "aiFrameGen") != nil { s.aiFrameGen = defaults.bool(forKey: "aiFrameGen") }
+        s.fps120 = defaults.bool(forKey: "fps120")
+        renderer.settings = s
+        metalView.metalLayer.displaySyncEnabled = defaults.object(forKey: "vsync") == nil || defaults.bool(forKey: "vsync")
+        renderer.isPaced = metalView.metalLayer.displaySyncEnabled
+
+        buildWindow()
+        buildMenus()
+        statsLabel.isHidden = defaults.object(forKey: "stats") != nil && !defaults.bool(forKey: "stats")
+        pacingGraph.isHidden = !defaults.bool(forKey: "pacingGraph")
+        renderer.showMarkers = defaults.bool(forKey: "frameMarkers")
+        metalView.maxOutput = defaults.bool(forKey: "nativeOutput") ? nil : CGSize(width: 1920, height: 1080)
+        graphTimer = Timer.scheduledTimer(withTimeInterval: 0.1, repeats: true) { [weak self] _ in
+            guard let self, !self.pacingGraph.isHidden else { return }
+            self.pacingGraph.samples = self.renderer.pacingHistory()
+        }
+        let updateRefresh = { [weak self] in
+            guard let self, let screen = self.window.screen else { return }
+            self.renderer.refreshInterval = max(screen.minimumRefreshInterval, 1.0 / 240)
+        }
+        updateRefresh()
+        NotificationCenter.default.addObserver(forName: NSWindow.didChangeScreenNotification, object: window, queue: .main) { _ in updateRefresh() }
+        NotificationCenter.default.addObserver(forName: NSWindow.didChangeOcclusionStateNotification, object: window, queue: .main) { [weak self] _ in
+            guard let self else { return }
+            self.renderer.isVisible = self.window.occlusionState.contains(.visible)
+        }
+        statsTimer = Timer.scheduledTimer(withTimeInterval: 0.5, repeats: true) { [weak self] _ in self?.refreshStats(); self?.checkSignal(); self?.autoDump() }
+
+        if let device = CaptureDeviceSource.videoDevices().first(where: { $0.deviceType == .external && !$0.localizedName.localizedCaseInsensitiveContains("virtual") }) {
+            switchTo(CaptureDeviceSource(device: device))
+        } else {
+            showMessage("Choose a source from the Source menu.\nCapture card, or a window such as chiaki-ng or Moonlight.")
+        }
+    }
+
+    func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { true }
+    func applicationWillTerminate(_ notification: Notification) { source?.stop() }
+
+    private func buildWindow() {
+        window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 1280, height: 720),
+                          styleMask: [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView],
+                          backing: .buffered, defer: false)
+        window.title = "Lucent"
+        window.titlebarAppearsTransparent = true
+        window.backgroundColor = .black
+        window.collectionBehavior = [.fullScreenPrimary]
+        window.delegate = self
+        let container = NSView()
+        container.wantsLayer = true
+        metalView.translatesAutoresizingMaskIntoConstraints = false
+        container.addSubview(metalView)
+        container.addSubview(statsLabel)
+        container.addSubview(messageLabel)
+        pacingGraph.translatesAutoresizingMaskIntoConstraints = false
+        container.addSubview(pacingGraph)
+        messageLabel.alignment = .center
+        messageLabel.isHidden = true
+        NSLayoutConstraint.activate([
+            metalView.leadingAnchor.constraint(equalTo: container.leadingAnchor),
+            metalView.trailingAnchor.constraint(equalTo: container.trailingAnchor),
+            metalView.topAnchor.constraint(equalTo: container.topAnchor),
+            metalView.bottomAnchor.constraint(equalTo: container.bottomAnchor),
+            statsLabel.leadingAnchor.constraint(equalTo: container.leadingAnchor, constant: 14),
+            statsLabel.topAnchor.constraint(equalTo: container.topAnchor, constant: 36),
+            pacingGraph.leadingAnchor.constraint(equalTo: container.leadingAnchor, constant: 14),
+            pacingGraph.bottomAnchor.constraint(equalTo: container.bottomAnchor, constant: -14),
+            pacingGraph.widthAnchor.constraint(equalToConstant: 560),
+            pacingGraph.heightAnchor.constraint(equalToConstant: 150),
+            messageLabel.centerXAnchor.constraint(equalTo: container.centerXAnchor),
+            messageLabel.centerYAnchor.constraint(equalTo: container.centerYAnchor),
+        ])
+        window.contentView = container
+        window.setFrameAutosaveName("LucentMain")
+        if !window.setFrameUsingName("LucentMain") { window.center() }
+        window.makeKeyAndOrderFront(nil)
+    }
+
+    // MARK: Menus
+
+    private func buildMenus() {
+        let main = NSMenu()
+        func add(_ menu: NSMenu, _ title: String, _ action: Selector?, _ key: String, _ mods: NSEvent.ModifierFlags = []) {
+            let item = NSMenuItem(title: title, action: action, keyEquivalent: key)
+            item.keyEquivalentModifierMask = mods
+            item.target = action.map { _ in self }
+            menu.addItem(item)
+        }
+
+        let appMenu = NSMenu()
+        appMenu.addItem(withTitle: "About Lucent", action: #selector(NSApplication.orderFrontStandardAboutPanel(_:)), keyEquivalent: "")
+        appMenu.addItem(.separator())
+        appMenu.addItem(withTitle: "Hide Lucent", action: #selector(NSApplication.hide(_:)), keyEquivalent: "h")
+        appMenu.addItem(withTitle: "Quit Lucent", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
+        main.addItem(withTitle: "Lucent", action: nil, keyEquivalent: "").submenu = appMenu
+
+        sourceMenu.delegate = self
+        main.addItem(withTitle: "Source", action: nil, keyEquivalent: "").submenu = sourceMenu
+
+        let enhance = NSMenu(title: "Enhance")
+        add(enhance, "Upscale (MetalFX)", #selector(toggleUpscale), "u")
+        add(enhance, "Sharpen More", #selector(sharpenMore), "]")
+        add(enhance, "Sharpen Less", #selector(sharpenLess), "[")
+        enhance.addItem(.separator())
+        add(enhance, "Frame Generation", #selector(toggleFrameGen), "g")
+        add(enhance, "Use AI for Frame Generation (RIFE)", #selector(toggleAIFrameGen), "a")
+        add(enhance, "120 fps Output (needs a 120 Hz screen)", #selector(toggle120), "h")
+        enhance.addItem(.separator())
+        add(enhance, "Compare with Original", #selector(toggleCompare), "c")
+        main.addItem(withTitle: "Enhance", action: nil, keyEquivalent: "").submenu = enhance
+
+        let view = NSMenu(title: "View")
+        add(view, "Show Stats", #selector(toggleStats), "s")
+        add(view, "Frame Pacing Graph", #selector(togglePacingGraph), "t")
+        add(view, "Frame Markers (for slow-motion video check)", #selector(toggleMarkers), "m")
+        add(view, "Render at 1080p (lighter; screen scales it up)", #selector(toggleOutputCap), "o")
+        add(view, "V-Sync (off = lowest latency, may tear)", #selector(toggleVSync), "v")
+        add(view, "Enter Full Screen", #selector(toggleFullScreen), "f")
+        view.addItem(.separator())
+        add(view, "Save Picture", #selector(savePicture), "p")
+        main.addItem(withTitle: "View", action: nil, keyEquivalent: "").submenu = view
+
+        NSApp.mainMenu = main
+    }
+
+    func menuNeedsUpdate(_ menu: NSMenu) {
+        guard menu === sourceMenu else { return }
+        menu.removeAllItems()
+        menu.addItem(NSMenuItem.sectionHeader(title: "Capture devices"))
+        let devices = CaptureDeviceSource.videoDevices()
+        for (i, device) in devices.enumerated() {
+            let item = NSMenuItem(title: device.localizedName, action: #selector(pickDevice(_:)), keyEquivalent: i < 9 ? "\(i + 1)" : "")
+            item.target = self
+            item.representedObject = device
+            item.state = (source as? CaptureDeviceSource)?.device.uniqueID == device.uniqueID ? .on : .off
+            menu.addItem(item)
+        }
+        if devices.isEmpty { menu.addItem(withTitle: "No capture devices found", action: nil, keyEquivalent: "") }
+        menu.addItem(.separator())
+        let windowItem = NSMenuItem(title: "Capture a Window…", action: #selector(pickWindow), keyEquivalent: "w")
+        windowItem.keyEquivalentModifierMask = [.command, .shift]
+        windowItem.target = self
+        menu.addItem(windowItem)
+        if source != nil {
+            let stop = NSMenuItem(title: "Stop", action: #selector(stopSource), keyEquivalent: ".")
+            stop.target = self
+            menu.addItem(stop)
+        }
+    }
+
+    func validateMenuItem(_ item: NSMenuItem) -> Bool {
+        let s = renderer.settings
+        switch item.action {
+        case #selector(toggleUpscale): item.state = s.upscale ? .on : .off
+        case #selector(toggleCompare): item.state = s.compare ? .on : .off
+        case #selector(toggleFrameGen): item.state = s.frameGen ? .on : .off
+        case #selector(toggleAIFrameGen): item.state = s.aiFrameGen ? .on : .off
+        case #selector(toggle120): item.state = s.fps120 ? .on : .off
+        case #selector(toggleStats): item.state = statsLabel.isHidden ? .off : .on
+        case #selector(togglePacingGraph): item.state = pacingGraph.isHidden ? .off : .on
+        case #selector(toggleMarkers): item.state = renderer.showMarkers ? .on : .off
+        case #selector(toggleOutputCap): item.state = metalView.maxOutput != nil ? .on : .off
+        case #selector(toggleVSync): item.state = metalView.metalLayer.displaySyncEnabled ? .on : .off
+        case #selector(toggleFullScreen): item.title = window.styleMask.contains(.fullScreen) ? "Exit Full Screen" : "Enter Full Screen"
+        default: break
+        }
+        return true
+    }
+
+    // MARK: Sources
+
+    private func switchTo(_ newSource: FrameSource, quiet: Bool = false) {
+        source?.stop()
+        source = newSource
+        sourceStartedAt = 0
+        startRequestedAt = CACurrentMediaTime()
+        if !quiet {
+            noSignal = false
+            renderer.clear()
+            showMessage("Starting \(newSource.displayName)…")
+        }
+        newSource.frameHandler = { [weak self] buffer, time in self?.renderer.submit(buffer, captureTime: time) }
+        newSource.start { [weak self] error in
+            DispatchQueue.main.async {
+                guard let self, self.source === newSource else { return }
+                if let error {
+                    self.source = nil
+                    self.showMessage("Couldn't start \(newSource.displayName):\n\(error.localizedDescription)")
+                } else {
+                    self.sourceStartedAt = CACurrentMediaTime()
+                    if !quiet { self.showMessage(nil) }
+                    self.window.title = "Lucent — \(newSource.displayName)"
+                }
+            }
+        }
+    }
+
+    /// Capture cards stop streaming when their HDMI input drops (console off, cable moved, mode change)
+    /// and often don't resume by themselves. Say so on screen and keep reopening the card until frames return.
+    private func checkSignal() {
+        if let current = source as? CaptureDeviceSource, sourceStartedAt == 0, CACurrentMediaTime() - startRequestedAt > 8 {
+            // Opening the card never finished: its USB side is stuck (seen after many quick restarts).
+            showMessage("\(current.displayName) isn't responding.\nUnplug its USB cable, wait 3 seconds, and plug it back in.\nLucent reconnects by itself.")
+            let now = CACurrentMediaTime()
+            if now - lastRestart > 8, let device = AVCaptureDevice(uniqueID: current.device.uniqueID) {
+                lastRestart = now
+                switchTo(CaptureDeviceSource(device: device), quiet: true)
+                startRequestedAt = now - 8   // keep the message up while this retry is in flight
+            }
+            return
+        }
+        guard let current = source as? CaptureDeviceSource, sourceStartedAt > 0 else { return }
+        let now = CACurrentMediaTime()
+        let lastFrame = max(renderer.lastFrameTime, sourceStartedAt)
+        guard now - lastFrame > 2 else {
+            if noSignal { noSignal = false; showMessage(nil) }
+            return
+        }
+        let name = current.displayName
+        let device = AVCaptureDevice(uniqueID: current.device.uniqueID)
+        if !noSignal {
+            noSignal = true
+            renderer.clear()
+        }
+        showMessage(device == nil
+            ? "\(name) is unplugged.\nPlug it back in. Lucent reconnects by itself."
+            : "No picture from \(name).\nCheck the console is on and plugged into the card's HDMI IN.\nLucent reconnects by itself.")
+        if let device, now - lastRestart > 4 {
+            lastRestart = now
+            switchTo(CaptureDeviceSource(device: device), quiet: true)
+            sourceStartedAt = now   // keep watching even while the restart is in flight
+        }
+    }
+
+    private var autoDumpCount = 0
+    private var lastAutoDump = 0.0
+
+    /// Developer aid: with LUCENT_DUMP_DIR and LUCENT_DUMP_EVERY=<seconds>, saves frame-gen samples
+    /// (generated frame + both real neighbours) periodically, up to 40.
+    private func autoDump() {
+        let env = ProcessInfo.processInfo.environment
+        if let dir = env["LUCENT_RECORD_DIR"], let every = env["LUCENT_RECORD_EVERY"].flatMap(Double.init),
+           autoDumpCount < 12, CACurrentMediaTime() - lastAutoDump >= every {
+            lastAutoDump = CACurrentMediaTime()
+            autoDumpCount += 1
+            renderer.recordConsecutiveFrames(count: 6, burst: autoDumpCount, to: dir)
+        }
+        guard env["LUCENT_DUMP_DIR"] != nil, let every = env["LUCENT_DUMP_EVERY"].flatMap(Double.init),
+              autoDumpCount < 40, CACurrentMediaTime() - lastAutoDump >= every else { return }
+        lastAutoDump = CACurrentMediaTime()
+        autoDumpCount += 1
+        renderer.requestFrameGenDump(tag: String(format: "%02d-", autoDumpCount))
+    }
+
+    @objc private func pickDevice(_ item: NSMenuItem) {
+        guard let device = item.representedObject as? AVCaptureDevice else { return }
+        switchTo(CaptureDeviceSource(device: device))
+    }
+
+    @objc private func pickWindow() {
+        Task { @MainActor in
+            let windows: [SCWindow]
+            do { windows = try await WindowSource.capturableWindows() } catch {
+                showMessage("Lucent needs Screen Recording permission to capture a window.\nSystem Settings → Privacy & Security → Screen & System Audio Recording.")
+                return
+            }
+            guard !windows.isEmpty else { showMessage("No windows to capture."); return }
+            let alert = NSAlert()
+            alert.messageText = "Capture which window?"
+            alert.informativeText = "Pick your streaming app (chiaki-ng, Moonlight, an emulator…). Keep it unminimized; it can sit behind Lucent."
+            let popup = NSPopUpButton(frame: NSRect(x: 0, y: 0, width: 420, height: 26))
+            for w in windows { popup.addItem(withTitle: WindowSource(window: w).displayName) }
+            alert.accessoryView = popup
+            alert.addButton(withTitle: "Capture")
+            alert.addButton(withTitle: "Cancel")
+            guard alert.runModal() == .alertFirstButtonReturn else { return }
+            switchTo(WindowSource(window: windows[popup.indexOfSelectedItem]))
+        }
+    }
+
+    @objc private func stopSource() {
+        source?.stop()
+        source = nil
+        renderer.clear()
+        window.title = "Lucent"
+        showMessage("Stopped. Choose a source from the Source menu.")
+    }
+
+    private func showMessage(_ text: String?) {
+        messageLabel.stringValue = text.map { "  \($0)  " } ?? ""
+        messageLabel.isHidden = text == nil
+    }
+
+    // MARK: Enhance controls
+
+    private func update(_ change: (inout EnhanceSettings) -> Void) {
+        var s = renderer.settings
+        change(&s)
+        renderer.settings = s
+        defaults.set(s.upscale, forKey: "upscale")
+        defaults.set(s.sharpness, forKey: "sharpness")
+        defaults.set(s.frameGen, forKey: "frameGen")
+        defaults.set(s.aiFrameGen, forKey: "aiFrameGen")
+        defaults.set(s.fps120, forKey: "fps120")
+        refreshStats()
+    }
+
+    @objc private func toggleUpscale() { update { $0.upscale.toggle() } }
+    @objc private func sharpenMore() { update { $0.sharpness = min(1, (($0.sharpness + 0.1) * 10).rounded() / 10) } }
+    @objc private func sharpenLess() { update { $0.sharpness = max(0, (($0.sharpness - 0.1) * 10).rounded() / 10) } }
+    @objc private func toggleCompare() { update { $0.compare.toggle() } }
+    @objc private func toggleFrameGen() { update { $0.frameGen.toggle() } }
+    @objc private func toggleAIFrameGen() { update { $0.aiFrameGen.toggle() } }
+    @objc private func toggle120() { update { $0.fps120.toggle() } }
+    @objc private func togglePacingGraph() { pacingGraph.isHidden.toggle(); defaults.set(!pacingGraph.isHidden, forKey: "pacingGraph") }
+    @objc private func toggleMarkers() { renderer.showMarkers.toggle(); defaults.set(renderer.showMarkers, forKey: "frameMarkers") }
+    @objc private func toggleOutputCap() {
+        metalView.maxOutput = metalView.maxOutput == nil ? CGSize(width: 1920, height: 1080) : nil
+        defaults.set(metalView.maxOutput == nil, forKey: "nativeOutput")
+    }
+    @objc private func toggleStats() { statsLabel.isHidden.toggle(); defaults.set(!statsLabel.isHidden, forKey: "stats") }
+    @objc private func toggleVSync() {
+        metalView.metalLayer.displaySyncEnabled.toggle()
+        defaults.set(metalView.metalLayer.displaySyncEnabled, forKey: "vsync")
+        renderer.isPaced = metalView.metalLayer.displaySyncEnabled
+    }
+    @objc private func toggleFullScreen() { window.toggleFullScreen(nil) }
+
+    /// Saves exactly what Lucent shows (enhanced picture, no bars or overlay) to ~/Pictures/Lucent.
+    @objc private func savePicture() {
+        guard source != nil else { return }
+        renderer.requestFrameGenDump()
+        renderer.capturePicture { image in
+            DispatchQueue.main.async {
+                guard let image else { return self.flash("Couldn't save the picture.") }
+                let folder = FileManager.default.urls(for: .picturesDirectory, in: .userDomainMask)[0].appendingPathComponent("Lucent")
+                try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+                let stamp = ISO8601DateFormatter.string(from: Date(), timeZone: .current, formatOptions: [.withFullDate, .withTime])
+                let url = folder.appendingPathComponent("Lucent \(stamp).png")
+                guard let dest = CGImageDestinationCreateWithURL(url as CFURL, "public.png" as CFString, 1, nil) else { return }
+                CGImageDestinationAddImage(dest, image, nil)
+                if CGImageDestinationFinalize(dest) {
+                    NSLog("Lucent: saved picture \(url.path)")
+                    self.flash("Saved to Pictures/Lucent")
+                } else {
+                    self.flash("Couldn't save the picture.")
+                }
+            }
+        }
+    }
+
+    private func flash(_ text: String) {
+        showMessage(text)
+        DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) { [weak self] in
+            if self?.messageLabel.stringValue.contains(text) == true { self?.showMessage(nil) }
+        }
+    }
+
+    // MARK: Stats overlay
+
+    private func refreshStats() {
+        let st = renderer.takeSnapshot()
+        let logStats = ProcessInfo.processInfo.environment["LUCENT_STATS_LOG"] != nil
+        guard !statsLabel.isHidden || logStats else { return }
+        let s = renderer.settings
+        var lines: [String] = []
+        if let src = source {
+            var name = src.displayName
+            if let dev = src as? CaptureDeviceSource, !dev.modeDescription.isEmpty { name += " (\(dev.modeDescription))" }
+            lines.append(name)
+        } else {
+            lines.append("No source")
+        }
+        if noSignal { lines.append("No signal: reconnecting every 4 s") }
+        if st.inputSize.0 > 0 {
+            lines.append(String(format: "In   %d×%d  signal %.0f fps · game %.0f fps", st.inputSize.0, st.inputSize.1, st.inputFPS, st.uniqueFPS))
+            if !renderer.isVisible { lines.append("Window hidden: not drawing") }
+            lines.append(String(format: "Out  %d×%d  %.0f fps shown", st.outputSize.0, st.outputSize.1, st.presentedFPS))
+        }
+        let upscaleState = !s.upscale ? "off" : (st.upscalerActive ? "MetalFX" : "on (not needed at this size)")
+        lines.append("Upscale  \(upscaleState)")
+        let engine = st.aiFrames > 0 ? String(format: "AI (RIFE) %.1f ms", st.aiMs)
+            : (s.aiFrameGen && !st.aiAvailable ? "fast (AI model missing)" : (s.aiFrameGen ? "AI (RIFE)" : "fast"))
+        let fgState = !s.frameGen ? "off" : (st.frameGenActive ? String(format: "on  +%.0f generated/s · %@", st.generatedFPS, engine) : "on (idle: game already at signal rate)")
+        lines.append("Frame gen  \(fgState)" + (s.fps120 ? (st.mode120Blocked ? " · 120 fps mode: this screen isn't 120 Hz" : " · 120 fps mode") : ""))
+        lines.append(String(format: "Sharpen  %.1f   %@", s.sharpness, s.compare ? "Compare: left original" : ""))
+        lines.append(String(format: "GPU  %.2f ms/frame", st.gpuMs))
+        if st.latencyMs > 0 { lines.append(String(format: "Capture → screen  %.1f ms", st.latencyMs)) }
+        lines.append("V-Sync \(metalView.metalLayer.displaySyncEnabled ? "on" : "off")" + (st.dropped > 0 ? "   skipped \(st.dropped)" : ""))
+        statsLabel.stringValue = lines.map { " \($0) " }.joined(separator: "\n")
+        if logStats, let path = ProcessInfo.processInfo.environment["LUCENT_STATS_LOG"] {
+            // Developer aid: append measured stats to the given file.
+            let pace = PacingGraphView.summary(renderer.pacingHistory())?.text ?? "Frame pacing n/a"
+            let line = lines.joined(separator: " | ") + " | \(pace) | \(st.pacing) | diffs \(st.recentDiffs)\n"
+            if let h = FileHandle(forWritingAtPath: path) { h.seekToEndOfFile(); h.write(line.data(using: .utf8)!); h.closeFile() }
+            else { FileManager.default.createFile(atPath: path, contents: line.data(using: .utf8)) }
+        }
+    }
+}
+
+let app = NSApplication.shared
+let delegate = AppDelegate()
+app.delegate = delegate
+app.setActivationPolicy(.regular)
+app.activate(ignoringOtherApps: true)
+app.run()

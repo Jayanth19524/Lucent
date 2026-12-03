@@ -1,0 +1,4 @@
+.build/
+Lucent.app/
+.DS_Store
+*.png
