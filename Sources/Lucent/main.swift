@@ -95,6 +95,59 @@ private func makeLabel(size: CGFloat) -> NSTextField {
     return label
 }
 
+// MARK: - Modes
+
+/// One-key presets, so players pick a feel instead of juggling switches.
+enum PlayMode: Int, CaseIterable {
+    case smooth60 = 1, smooth120, fastResponse, original
+
+    var name: String {
+        switch self {
+        case .smooth60: return "Smooth 60"
+        case .smooth120: return "Smooth 120"
+        case .fastResponse: return "Fast Response"
+        case .original: return "Original"
+        }
+    }
+    var detail: String {
+        switch self {
+        case .smooth60: return "AI frame gen 30 → 60 fps · sharpest picture"
+        case .smooth120: return "AI frame gen 30 → 120 fps · needs a 120 Hz screen"
+        case .fastResponse: return "No frame gen · lowest delay · upscale + sharpen"
+        case .original: return "Untouched capture · for comparing"
+        }
+    }
+    func apply(_ s: inout EnhanceSettings) {
+        s.compare = false
+        switch self {
+        case .smooth60: s.frameGen = true; s.aiFrameGen = true; s.fps120 = false; s.upscale = true
+        case .smooth120: s.frameGen = true; s.aiFrameGen = true; s.fps120 = true; s.upscale = true
+        case .fastResponse: s.frameGen = false; s.upscale = true
+        case .original: s.frameGen = false; s.upscale = false; s.sharpness = 0
+        }
+        if self != .original && s.sharpness == 0 { s.sharpness = 0.5 }
+    }
+    static func current(_ s: EnhanceSettings) -> PlayMode? {
+        if !s.upscale && !s.frameGen && s.sharpness == 0 { return .original }
+        if !s.frameGen && s.upscale { return .fastResponse }
+        if s.frameGen && s.aiFrameGen && s.upscale { return s.fps120 ? .smooth120 : .smooth60 }
+        return nil
+    }
+}
+
+private func makeToast() -> NSTextField {
+    let label = NSTextField(labelWithString: "")
+    label.textColor = .white
+    label.alignment = .center
+    label.maximumNumberOfLines = 0
+    label.wantsLayer = true
+    label.layer?.backgroundColor = NSColor.black.withAlphaComponent(0.7).cgColor
+    label.layer?.cornerRadius = 12
+    label.translatesAutoresizingMaskIntoConstraints = false
+    label.isHidden = true
+    return label
+}
+
 // MARK: - App
 
 final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenuItemValidation, NSWindowDelegate {
@@ -104,6 +157,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenu
     private let pacingGraph = PacingGraphView()
     private var graphTimer: Timer?
     private let messageLabel = makeLabel(size: 15)
+    private let toastLabel = makeToast()
+    private var toastSerial = 0
     private var renderer: Renderer!
     private var source: FrameSource?
     private var statsTimer: Timer?
@@ -131,9 +186,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenu
 
         buildWindow()
         buildMenus()
-        statsLabel.isHidden = defaults.object(forKey: "stats") != nil && !defaults.bool(forKey: "stats")
-        pacingGraph.isHidden = !defaults.bool(forKey: "pacingGraph")
-        renderer.showMarkers = defaults.bool(forKey: "frameMarkers")
+        // Play clean: stats, pacing graph and frame markers start hidden every launch (S, T, M show them).
+        statsLabel.isHidden = true
+        pacingGraph.isHidden = true
+        renderer.showMarkers = false
         metalView.maxOutput = defaults.bool(forKey: "nativeOutput") ? nil : CGSize(width: 1920, height: 1080)
         graphTimer = Timer.scheduledTimer(withTimeInterval: 0.1, repeats: true) { [weak self] _ in
             guard let self, !self.pacingGraph.isHidden else { return }
@@ -150,6 +206,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenu
             self.renderer.isVisible = self.window.occlusionState.contains(.visible)
         }
         statsTimer = Timer.scheduledTimer(withTimeInterval: 0.5, repeats: true) { [weak self] _ in self?.refreshStats(); self?.checkSignal(); self?.autoDump() }
+
+        DispatchQueue.main.asyncAfter(deadline: .now() + 1) { [weak self] in
+            guard let self else { return }
+            let mode = PlayMode.current(self.renderer.settings)?.name ?? "Custom"
+            self.toast("\(mode)", "1 Smooth 60  ·  2 Smooth 120  ·  3 Fast Response  ·  4 Original  ·  Tab next  ·  S stats", seconds: 4)
+        }
 
         if let device = CaptureDeviceSource.videoDevices().first(where: { $0.deviceType == .external && !$0.localizedName.localizedCaseInsensitiveContains("virtual") }) {
             switchTo(CaptureDeviceSource(device: device))
@@ -178,6 +240,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenu
         container.addSubview(messageLabel)
         pacingGraph.translatesAutoresizingMaskIntoConstraints = false
         container.addSubview(pacingGraph)
+        container.addSubview(toastLabel)
         messageLabel.alignment = .center
         messageLabel.isHidden = true
         NSLayoutConstraint.activate([
@@ -193,6 +256,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenu
             pacingGraph.heightAnchor.constraint(equalToConstant: 150),
             messageLabel.centerXAnchor.constraint(equalTo: container.centerXAnchor),
             messageLabel.centerYAnchor.constraint(equalTo: container.centerYAnchor),
+            toastLabel.centerXAnchor.constraint(equalTo: container.centerXAnchor),
+            toastLabel.bottomAnchor.constraint(equalTo: container.bottomAnchor, constant: -40),
         ])
         window.contentView = container
         window.setFrameAutosaveName("LucentMain")
@@ -220,6 +285,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenu
 
         sourceMenu.delegate = self
         main.addItem(withTitle: "Source", action: nil, keyEquivalent: "").submenu = sourceMenu
+
+        let modes = NSMenu(title: "Mode")
+        for mode in PlayMode.allCases {
+            let item = NSMenuItem(title: "\(mode.name)  —  \(mode.detail)", action: #selector(pickMode(_:)), keyEquivalent: "\(mode.rawValue)")
+            item.keyEquivalentModifierMask = []
+            item.target = self
+            item.tag = mode.rawValue
+            modes.addItem(item)
+        }
+        modes.addItem(.separator())
+        add(modes, "Next Mode", #selector(nextMode), "\t")
+        main.addItem(withTitle: "Mode", action: nil, keyEquivalent: "").submenu = modes
 
         let enhance = NSMenu(title: "Enhance")
         add(enhance, "Upscale (MetalFX)", #selector(toggleUpscale), "u")
@@ -275,6 +352,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenu
     func validateMenuItem(_ item: NSMenuItem) -> Bool {
         let s = renderer.settings
         switch item.action {
+        case #selector(pickMode(_:)): item.state = PlayMode.current(s)?.rawValue == item.tag ? .on : .off
         case #selector(toggleUpscale): item.state = s.upscale ? .on : .off
         case #selector(toggleCompare): item.state = s.compare ? .on : .off
         case #selector(toggleFrameGen): item.state = s.frameGen ? .on : .off
@@ -429,20 +507,34 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenu
         refreshStats()
     }
 
-    @objc private func toggleUpscale() { update { $0.upscale.toggle() } }
-    @objc private func sharpenMore() { update { $0.sharpness = min(1, (($0.sharpness + 0.1) * 10).rounded() / 10) } }
-    @objc private func sharpenLess() { update { $0.sharpness = max(0, (($0.sharpness - 0.1) * 10).rounded() / 10) } }
-    @objc private func toggleCompare() { update { $0.compare.toggle() } }
-    @objc private func toggleFrameGen() { update { $0.frameGen.toggle() } }
-    @objc private func toggleAIFrameGen() { update { $0.aiFrameGen.toggle() } }
-    @objc private func toggle120() { update { $0.fps120.toggle() } }
-    @objc private func togglePacingGraph() { pacingGraph.isHidden.toggle(); defaults.set(!pacingGraph.isHidden, forKey: "pacingGraph") }
-    @objc private func toggleMarkers() { renderer.showMarkers.toggle(); defaults.set(renderer.showMarkers, forKey: "frameMarkers") }
+    private func onOff(_ b: Bool) -> String { b ? "on" : "off" }
+    @objc private func pickMode(_ item: NSMenuItem) { setMode(PlayMode(rawValue: item.tag) ?? .smooth60) }
+    @objc private func nextMode() {
+        let next = PlayMode.current(renderer.settings).map { $0.rawValue % PlayMode.allCases.count + 1 } ?? 1
+        setMode(PlayMode(rawValue: next) ?? .smooth60)
+    }
+    private func setMode(_ mode: PlayMode) {
+        update { mode.apply(&$0) }
+        var detail = mode.detail
+        if mode == .smooth120, let screen = window.screen, screen.maximumFramesPerSecond < 110 {
+            detail = "This screen is \(screen.maximumFramesPerSecond) Hz, so it shows 60 fps. Connect a 120 Hz screen."
+        }
+        toast(mode.name, detail)
+    }
+    @objc private func toggleUpscale() { update { $0.upscale.toggle() }; toast("Upscale \(onOff(renderer.settings.upscale))") }
+    @objc private func sharpenMore() { update { $0.sharpness = min(1, (($0.sharpness + 0.1) * 10).rounded() / 10) }; toast(String(format: "Sharpen %.1f", renderer.settings.sharpness)) }
+    @objc private func sharpenLess() { update { $0.sharpness = max(0, (($0.sharpness - 0.1) * 10).rounded() / 10) }; toast(String(format: "Sharpen %.1f", renderer.settings.sharpness)) }
+    @objc private func toggleCompare() { update { $0.compare.toggle() }; toast(renderer.settings.compare ? "Compare: left half is the original" : "Compare off") }
+    @objc private func toggleFrameGen() { update { $0.frameGen.toggle() }; toast("Frame generation \(onOff(renderer.settings.frameGen))") }
+    @objc private func toggleAIFrameGen() { update { $0.aiFrameGen.toggle() }; toast(renderer.settings.aiFrameGen ? "Frame gen engine: AI (RIFE)" : "Frame gen engine: fast") }
+    @objc private func toggle120() { update { $0.fps120.toggle() }; toast(renderer.settings.fps120 ? "120 fps output on" : "60 fps output") }
+    @objc private func togglePacingGraph() { pacingGraph.isHidden.toggle() }
+    @objc private func toggleMarkers() { renderer.showMarkers.toggle() }
     @objc private func toggleOutputCap() {
         metalView.maxOutput = metalView.maxOutput == nil ? CGSize(width: 1920, height: 1080) : nil
         defaults.set(metalView.maxOutput == nil, forKey: "nativeOutput")
     }
-    @objc private func toggleStats() { statsLabel.isHidden.toggle(); defaults.set(!statsLabel.isHidden, forKey: "stats") }
+    @objc private func toggleStats() { statsLabel.isHidden.toggle() }
     @objc private func toggleVSync() {
         metalView.metalLayer.displaySyncEnabled.toggle()
         defaults.set(metalView.metalLayer.displaySyncEnabled, forKey: "vsync")
@@ -470,6 +562,24 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenu
                     self.flash("Couldn't save the picture.")
                 }
             }
+        }
+    }
+
+    /// Big, short-lived note at the bottom of the picture: what just changed.
+    private func toast(_ title: String, _ detail: String? = nil, seconds: Double = 2) {
+        let text = NSMutableAttributedString(string: "  \(title)  ", attributes: [.font: NSFont.systemFont(ofSize: 22, weight: .semibold), .foregroundColor: NSColor.white])
+        if let detail {
+            text.append(NSAttributedString(string: "\n  \(detail)  ", attributes: [.font: NSFont.systemFont(ofSize: 13, weight: .regular), .foregroundColor: NSColor.white.withAlphaComponent(0.8)]))
+        }
+        toastLabel.attributedStringValue = text
+        toastLabel.isHidden = false
+        toastLabel.alphaValue = 1
+        toastSerial += 1
+        let serial = toastSerial
+        DispatchQueue.main.asyncAfter(deadline: .now() + seconds) { [weak self] in
+            guard let self, self.toastSerial == serial else { return }
+            NSAnimationContext.runAnimationGroup({ $0.duration = 0.4; self.toastLabel.animator().alphaValue = 0 },
+                                                 completionHandler: { if self.toastSerial == serial { self.toastLabel.isHidden = true } })
         }
     }
 

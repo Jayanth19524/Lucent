@@ -17,6 +17,20 @@ If you copy a built `Lucent.app` to another Mac, right-click it → Open the fir
 `xattr -dr com.apple.quarantine Lucent.app`. First launch asks for Camera and Microphone (capture card video and
 audio). Window capture asks for Screen Recording.
 
+## Modes
+
+Pick a mode with one key; a short note at the bottom of the picture confirms what changed.
+
+| Key | Mode | What it does |
+|---|---|---|
+| 1 | Smooth 60 | AI frame generation 30 → 60 fps, sharpest picture (default) |
+| 2 | Smooth 120 | AI frame generation 30 → 120 fps; needs a 120 Hz screen |
+| 3 | Fast Response | No frame generation, lowest delay; upscale and sharpen stay on |
+| 4 | Original | The capture untouched, for comparing |
+| Tab | Next mode | |
+
+Stats, the pacing graph and frame markers start hidden every launch, so nothing covers the game.
+
 ## Keys
 
 | Key | Action |
@@ -31,7 +45,7 @@ audio). Window capture asks for Screen Recording.
 | T | Frame pacing graph: one bar per frame shown; even bars = smooth |
 | M | Frame markers: colour blocks that change every frame, for a slow-motion phone video check |
 | O | Render at 1080p (default; the screen scales it up) or at the screen's full resolution |
-| S | Stats overlay |
+| S | Stats overlay (hidden at launch) |
 | F | Full screen |
 | P | Save picture to ~/Pictures/Lucent |
 | ⌘1…9 | Capture device · ⌘⇧W capture a window |
