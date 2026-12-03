@@ -17,38 +17,22 @@ If you copy a built `Lucent.app` to another Mac, right-click it → Open the fir
 `xattr -dr com.apple.quarantine Lucent.app`. First launch asks for Camera and Microphone (capture card video and
 audio). Window capture asks for Screen Recording.
 
-## Modes
+## Settings
 
-Pick a mode with one key; a short note at the bottom of the picture confirms what changed.
+Everything is set in the Settings window: click the gear at the top right of Lucent's window,
+or choose Lucent → Settings… (⌘,). Changes apply instantly and are remembered.
 
-| Key | Mode | What it does |
-|---|---|---|
-| 1 | Smooth 60 | AI frame generation 30 → 60 fps, sharpest picture (default) |
-| 2 | Smooth 120 | AI frame generation 30 → 120 fps; needs a 120 Hz screen |
-| 3 | Fast Response | No frame generation, lowest delay; upscale and sharpen stay on |
-| 4 | Original | The capture untouched, for comparing |
-| Tab | Next mode | |
-
-Stats, the pacing graph and frame markers start hidden every launch, so nothing covers the game.
-
-## Keys
-
-| Key | Action |
+| Setting | Choices |
 |---|---|
-| G | Frame generation on/off (30 fps games → 60) |
-| A | AI (RIFE) vs fast block-matching frame generation |
-| U | Upscale on/off |
-| [ / ] | Sharpen less / more |
-| C | Compare: left half original, right half enhanced |
-| V | V-Sync on/off (off = lowest latency, may tear) |
-| H | 120 fps output: 3 generated frames per 30 fps game frame (needs a 120 Hz screen) |
-| T | Frame pacing graph: one bar per frame shown; even bars = smooth |
-| M | Frame markers: colour blocks that change every frame, for a slow-motion phone video check |
-| O | Render at 1080p (default; the screen scales it up) or at the screen's full resolution |
-| S | Stats overlay (hidden at launch) |
-| F | Full screen |
-| P | Save picture to ~/Pictures/Lucent |
-| ⌘1…9 | Capture device · ⌘⇧W capture a window |
+| Mode | **Smooth 60** (AI frame gen 30 → 60, sharpest; default) · **Smooth 120** (30 → 120, needs a 120 Hz screen) · **Fast Response** (no frame gen, lowest delay) · **Original** (untouched capture) |
+| Resolution | 1080p (lightest; matches the capture card) · 1440p · 4K · full screen resolution |
+| Upscale (MetalFX), Sharpness | Picture clean-up |
+| Frame generation, Engine, 120 fps output | Fine control behind the modes |
+| V-Sync, Compare with original | Display |
+| Stats, Frame pacing graph, Frame markers | Overlays, off at every launch so nothing covers the game |
+
+The Source menu picks the capture card (⌘1…9) or a window (⌘⇧W). The View menu has Save Picture
+(to ~/Pictures/Lucent) and Full Screen.
 
 ## Frame generation
 
