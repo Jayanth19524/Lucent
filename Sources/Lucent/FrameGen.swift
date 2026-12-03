@@ -30,8 +30,12 @@ kernel void frame_diff(texture2d<float, access::read> a [[texture(0)]],
     if (p.x + 1 >= a.get_width() || p.y + 1 >= a.get_height()) return;
     float3 sa = a.read(p).rgb + a.read(p + uint2(1, 0)).rgb + a.read(p + uint2(0, 1)).rgb + a.read(p + uint2(1, 1)).rgb;
     float3 sb = b.read(p).rgb + b.read(p + uint2(1, 0)).rgb + b.read(p + uint2(0, 1)).rgb + b.read(p + uint2(1, 1)).rgb;
+    // changed[0]: sharp changes (one pixel moved > 10 codes): UI, digits, moving objects. Low noise.
+    float3 d1 = abs(a.read(p).rgb - b.read(p).rgb);
+    if (max(d1.r, max(d1.g, d1.b)) > 10.0 / 255.0) atomic_fetch_add_explicit(&changed[0], 1, memory_order_relaxed);
+    // changed[1]: faint changes (block average moved > 2.9 codes): a dark area brightening by a step.
     float3 d = abs(sa - sb) * 0.25;
-    if (max(d.r, max(d.g, d.b)) > 2.9 / 255.0) atomic_fetch_add_explicit(changed, 1, memory_order_relaxed);
+    if (max(d.r, max(d.g, d.b)) > 2.9 / 255.0) atomic_fetch_add_explicit(&changed[1], 1, memory_order_relaxed);
 }
 
 // Luma at half resolution (bilinear tap at a 2×2 block centre = box average).

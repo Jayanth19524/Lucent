@@ -61,7 +61,8 @@ final class Renderer {
     private var lastCapIdx = -1                  // the previous captured frame (new or repeat), for per-frame change
     private var currCaptureTime = 0.0
     private var uniqueHistory: [Bool] = []
-    private var diffHistory: [Int] = []   // changed sample points per captured frame, newest last
+    private var diffHistory: [Int] = []
+    private var faintHistory: [Int] = []    // faint (block-average) changes per captured frame   // changed sample points per captured frame, newest last
     private var interpTextures: [MTLTexture] = []
     private var showPlan: [Float] = []           // pictures still to show for the current game frame (1 = real)
     private var flowFresh = false                // motion for the current frame pair already estimated
@@ -261,7 +262,7 @@ final class Renderer {
                 var slot: MTLTexture?
                 return texture(&slot, width: width, height: height, format: .rgba8Unorm, usage: [.shaderRead, .shaderWrite])
             }
-            currIdx = -1; prevIdx = -1; lastCapIdx = -1; showPlan = []; uniqueHistory = []; diffHistory = []
+            currIdx = -1; prevIdx = -1; lastCapIdx = -1; showPlan = []; uniqueHistory = []; diffHistory = []; faintHistory = []
         }
         let newIdx = (0..<4).first { $0 != currIdx && $0 != prevIdx && $0 != lastCapIdx }!
         let frame = frames[newIdx]
@@ -290,7 +291,7 @@ final class Renderer {
         // Two counts: change since the previous captured frame (a repeat shows only capture noise), and
         // change since the last frame taken as new (catches slow fades that change little per frame).
         let diffCounter = diffBuffer.contents().bindMemory(to: UInt32.self, capacity: 4)
-        diffCounter[0] = 0; diffCounter[2] = 0
+        diffCounter[0] = 0; diffCounter[1] = 0; diffCounter[2] = 0; diffCounter[3] = 0
         if currIdx >= 0 {
             encoder.setComputePipelineState(diffPipeline)
             for (ref, offset) in [(lastCapIdx >= 0 ? lastCapIdx : currIdx, 0), (currIdx, 8)] {
@@ -311,15 +312,23 @@ final class Renderer {
         // is the repeats' noise (at 30 fps on a 60 Hz signal half the frames are repeats).
         let samples = ((width + 1) / 2) * ((height + 1) / 2)
         let step = Int(diffCounter[0]), sinceNew = Int(diffCounter[2])
+        let faintStep = Int(diffCounter[1]), faintSinceNew = Int(diffCounter[3])
         diffHistory.append(step)
         if diffHistory.count > 60 { diffHistory.removeFirst() }
+        faintHistory.append(faintStep)
+        if faintHistory.count > 60 { faintHistory.removeFirst() }
         let noise = diffHistory.count >= 12 ? diffHistory.sorted()[diffHistory.count / 5] : samples / 400
         // Noise is capped so a game running at the full signal rate, where every frame is new, can't push
         // the bar up and get its calm frames taken for repeats.
         let threshold = min(samples / 40, max(samples / 40000, 3 * min(noise, samples / 850) + 12))
+        // Faint changes are noisier (the card's ±1-code noise), so they only count when a large area moves:
+        // a dark box or a whole dark scene stepping in brightness.
+        let faintNoise = faintHistory.count >= 12 ? faintHistory.sorted()[faintHistory.count / 5] : samples / 100
+        let faintThreshold = max(3 * faintNoise + samples / 200, samples / 100)
         let isNew = currIdx < 0 || step > threshold || sinceNew > max(threshold * 2, samples / 4000)
+            || faintStep > faintThreshold || faintSinceNew > faintThreshold * 2
         lastCapIdx = newIdx
-        stateLock.withLock { recentDiffs.append(step); if recentDiffs.count > 12 { recentDiffs.removeFirst() } }
+        stateLock.withLock { recentDiffs.append(step); recentDiffs.append(faintStep); if recentDiffs.count > 12 { recentDiffs.removeFirst(2) } }
         uniqueHistory.append(isNew)
         if uniqueHistory.count > 60 { uniqueHistory.removeFirst() }
         let uniqueRatio = Double(uniqueHistory.filter { $0 }.count) / Double(uniqueHistory.count)
