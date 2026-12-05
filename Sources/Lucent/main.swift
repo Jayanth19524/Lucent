@@ -1,4 +1,5 @@
 import AppKit
+import SwiftUI
 import ImageIO
 import AVFoundation
 import ScreenCaptureKit
@@ -166,9 +167,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenu
     private var outputRes = 0
     private var resolutionNote = ""
     private var settingsPanel: NSPanel?
-    private var settingsControls: [Int: NSControl] = [:]
-    private var modeNote: NSTextField?
-    private var resNoteLabel: NSTextField?
+    private let settingsModel = SettingsModel()
     private var toastSerial = 0
     private var renderer: Renderer!
     private var source: FrameSource?
@@ -225,6 +224,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenu
         }
         for name in [NSApplication.didHideNotification, NSApplication.didUnhideNotification] {
             NotificationCenter.default.addObserver(forName: name, object: nil, queue: .main) { _ in updateVisible() }
+        }
+        if ProcessInfo.processInfo.environment["LUCENT_SETTINGS_SHOT"] != nil {
+            DispatchQueue.main.asyncAfter(deadline: .now() + 2) { [weak self] in self?.showSettings() }
         }
         statsTimer = Timer.scheduledTimer(withTimeInterval: 0.5, repeats: true) { [weak self] _ in self?.refreshStats(); self?.checkSignal(); self?.autoDump() }
 
@@ -629,166 +631,108 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenu
 
     // MARK: Settings window
 
-    private enum Setting: Int { case mode = 1, resolution, upscale, sharpness, shadows, frameGen, engine, fps120, compare, vsync, stats, graph, markers }
-
     @objc private func showSettings() {
         if settingsPanel == nil { buildSettings() }
         refreshSettings()
         settingsPanel?.makeKeyAndOrderFront(nil)
+        if let path = ProcessInfo.processInfo.environment["LUCENT_SETTINGS_SHOT"] {
+            // Developer aid: save an image of the Settings window, to check its design.
+            DispatchQueue.main.asyncAfter(deadline: .now() + 2) { [weak self] in
+                guard let view = self?.settingsPanel?.contentView,
+                      let rep = view.bitmapImageRepForCachingDisplay(in: view.bounds) else { return }
+                view.cacheDisplay(in: view.bounds, to: rep)
+                try? rep.representation(using: .png, properties: [:])?.write(to: URL(fileURLWithPath: path))
+            }
+        }
     }
 
     private func buildSettings() {
-        func popup(_ tag: Setting, _ items: [String]) -> NSPopUpButton {
-            let p = NSPopUpButton(frame: .zero, pullsDown: false)
-            p.addItems(withTitles: items)
-            p.tag = tag.rawValue; p.target = self; p.action = #selector(settingChanged(_:))
-            settingsControls[tag.rawValue] = p
-            return p
-        }
-        func toggle(_ tag: Setting) -> NSSwitch {
-            let sw = NSSwitch()
-            sw.tag = tag.rawValue; sw.target = self; sw.action = #selector(settingChanged(_:))
-            settingsControls[tag.rawValue] = sw
-            return sw
-        }
-        func note() -> NSTextField {
-            let t = NSTextField(wrappingLabelWithString: "")
-            t.font = .systemFont(ofSize: 11); t.textColor = .secondaryLabelColor
-            t.preferredMaxLayoutWidth = 260
-            return t
-        }
-        func header(_ text: String) -> NSTextField {
-            let t = NSTextField(labelWithString: text)
-            t.font = .systemFont(ofSize: 13, weight: .semibold)
-            return t
-        }
-        let slider = NSSlider(value: 0.5, minValue: 0, maxValue: 1, target: self, action: #selector(settingChanged(_:)))
-        slider.tag = Setting.sharpness.rawValue
-        slider.isContinuous = true
-        slider.widthAnchor.constraint(equalToConstant: 200).isActive = true
-        settingsControls[Setting.sharpness.rawValue] = slider
-        let shadowSlider = NSSlider(value: 0, minValue: 0, maxValue: 1, target: self, action: #selector(settingChanged(_:)))
-        shadowSlider.tag = Setting.shadows.rawValue
-        shadowSlider.isContinuous = true
-        shadowSlider.widthAnchor.constraint(equalToConstant: 200).isActive = true
-        settingsControls[Setting.shadows.rawValue] = shadowSlider
-        let shadowNote = NSTextField(wrappingLabelWithString: "Brings out detail in dark scenes. Blacks stay black.")
-        shadowNote.font = .systemFont(ofSize: 11); shadowNote.textColor = .secondaryLabelColor
-        let mn = note(), rn = note()
-        modeNote = mn; resNoteLabel = rn
-
-        let empty = NSGridCell.emptyContentView
-        let rows: [[NSView]] = [
-            [header("Picture"), empty],
-            [NSTextField(labelWithString: "Mode"), popup(.mode, PlayMode.allCases.map(\.name) + ["Custom"])],
-            [empty, mn],
-            [NSTextField(labelWithString: "Resolution"), popup(.resolution, Self.resolutions.map(\.name))],
-            [empty, rn],
-            [NSTextField(labelWithString: "Upscale (MetalFX)"), toggle(.upscale)],
-            [NSTextField(labelWithString: "Sharpness"), slider],
-            [NSTextField(labelWithString: "Shadow detail"), shadowSlider],
-            [empty, shadowNote],
-            [header("Frame generation"), empty],
-            [NSTextField(labelWithString: "Frame generation"), toggle(.frameGen)],
-            [NSTextField(labelWithString: "Engine"), popup(.engine, ["AI (RIFE)", "Fast"])],
-            [NSTextField(labelWithString: "120 fps output"), toggle(.fps120)],
-            [header("Display"), empty],
-            [NSTextField(labelWithString: "V-Sync"), toggle(.vsync)],
-            [NSTextField(labelWithString: "Compare with original"), toggle(.compare)],
-            [header("Overlays"), empty],
-            [NSTextField(labelWithString: "Stats"), toggle(.stats)],
-            [NSTextField(labelWithString: "Frame pacing graph"), toggle(.graph)],
-            [NSTextField(labelWithString: "Frame markers"), toggle(.markers)],
-        ]
-        let grid = NSGridView(views: rows)
-        grid.rowSpacing = 10
-        grid.columnSpacing = 16
-        grid.column(at: 0).xPlacement = .trailing
-        grid.rowAlignment = .firstBaseline
-        for (i, row) in rows.enumerated() where row[1] === empty && row[0] !== empty {   // section headers
-            grid.row(at: i).topPadding = i == 0 ? 0 : 8
-            grid.cell(atColumnIndex: 0, rowIndex: i).xPlacement = .leading
-            grid.mergeCells(inHorizontalRange: NSRange(location: 0, length: 2), verticalRange: NSRange(location: i, length: 1))
-        }
-        let save = NSButton(title: "Save Picture", target: self, action: #selector(savePicture))
-        let full = NSButton(title: "Full Screen", target: self, action: #selector(toggleFullScreen))
-        let buttons = NSStackView(views: [save, full])
-        let stack = NSStackView(views: [grid, buttons])
-        stack.orientation = .vertical
-        stack.alignment = .centerX
-        stack.spacing = 18
-        stack.edgeInsets = NSEdgeInsets(top: 20, left: 24, bottom: 20, right: 24)
-
-        let panel = NSPanel(contentRect: .zero, styleMask: [.titled, .closable, .utilityWindow], backing: .buffered, defer: false)
+        settingsModel.resolutions = Self.resolutions.map(\.name)
+        settingsModel.send = { [weak self] change in self?.settingChanged(change) }
+        let panel = NSPanel(contentRect: NSRect(x: 0, y: 0, width: 460, height: 700),
+                            styleMask: [.titled, .closable, .fullSizeContentView], backing: .buffered, defer: false)
         panel.title = "Lucent Settings"
+        panel.titleVisibility = .hidden
+        panel.titlebarAppearsTransparent = true
+        panel.isMovableByWindowBackground = true
+        panel.appearance = NSAppearance(named: .darkAqua)   // used beside a game picture, usually in a dim room
         panel.isFloatingPanel = true
         panel.hidesOnDeactivate = false
-        panel.contentView = stack
-        panel.setFrameAutosaveName("LucentSettings")
-        if !panel.setFrameUsingName("LucentSettings") { panel.center() }
+        // Shows over a full-screen Lucent too.
+        panel.collectionBehavior = [.fullScreenAuxiliary, .moveToActiveSpace]
+        panel.contentViewController = NSHostingController(rootView: SettingsView(model: settingsModel))
+        panel.setFrameAutosaveName("LucentSettings2")
+        if !panel.setFrameUsingName("LucentSettings2") { panel.center() }
         settingsPanel = panel
     }
 
-    @objc private func settingChanged(_ sender: NSControl) {
-        let on = (sender as? NSSwitch)?.state == .on
-        switch Setting(rawValue: sender.tag) {
-        case .mode:
-            if let mode = PlayMode(rawValue: (sender as! NSPopUpButton).indexOfSelectedItem + 1) { setMode(mode) }
-        case .resolution: setResolution((sender as! NSPopUpButton).indexOfSelectedItem)
-        case .upscale: update { $0.upscale = on }
-        case .sharpness: let v = Float((sender as! NSSlider).doubleValue); update { $0.sharpness = (v * 20).rounded() / 20 }
-        case .shadows: let v = Float((sender as! NSSlider).doubleValue); update { $0.shadows = (v * 20).rounded() / 20 }
-        case .frameGen: update { $0.frameGen = on }
-        case .engine: let ai = (sender as! NSPopUpButton).indexOfSelectedItem == 0; update { $0.aiFrameGen = ai }
-        case .fps120:
-            update { $0.fps120 = on }
-            if on, let screen = window.screen, screen.maximumFramesPerSecond < 110 {
-                toast("120 fps output", "This screen is \(screen.maximumFramesPerSecond) Hz, so it shows 60 fps. Connect a 120 Hz screen.", seconds: 4)
-            }
-        case .compare: update { $0.compare = on }
-        case .vsync: if on != metalView.metalLayer.displaySyncEnabled { toggleVSync() }
-        case .stats: if on == statsLabel.isHidden { toggleStats() }
-        case .graph: if on == pacingGraph.isHidden { togglePacingGraph() }
-        case .markers: if on != renderer.showMarkers { toggleMarkers() }
-        case nil: break
+    private func settingChanged(_ change: SettingChange) {
+        switch change {
+        case .mode(let mode): setMode(mode)
+        case .resolution(let index): setResolution(index)
+        case .upscale(let on): update { $0.upscale = on }
+        case .sharpness(let v): update { $0.sharpness = Float((v * 20).rounded() / 20) }
+        case .shadows(let v): update { $0.shadows = Float((v * 20).rounded() / 20) }
+        case .frameGen(let on): update { $0.frameGen = on }
+        case .aiEngine(let ai): update { $0.aiFrameGen = ai }
+        case .fps120(let on): update { $0.fps120 = on }
+        case .compare(let on): update { $0.compare = on }
+        case .vsync(let on): if on != metalView.metalLayer.displaySyncEnabled { toggleVSync() }
+        case .stats(let on): if on == statsLabel.isHidden { toggleStats() }
+        case .graph(let on): if on == pacingGraph.isHidden { togglePacingGraph() }
+        case .markers(let on): if on != renderer.showMarkers { toggleMarkers() }
+        case .savePicture: savePicture()
+        case .fullScreen: toggleFullScreen()
         }
     }
 
-    /// Puts every control in the Settings window in step with the app's current state.
+    /// Puts the Settings window in step with the app's current state.
     private func refreshSettings() {
         guard settingsPanel != nil else { return }
-        let s = renderer.settings
-        func set(_ tag: Setting, _ on: Bool) { (settingsControls[tag.rawValue] as? NSSwitch)?.state = on ? .on : .off }
-        let mode = PlayMode.current(s)
-        let modePopup = settingsControls[Setting.mode.rawValue] as? NSPopUpButton
-        modePopup?.lastItem?.isHidden = mode != nil
-        modePopup?.selectItem(at: (mode?.rawValue ?? PlayMode.allCases.count + 1) - 1)
-        modeNote?.stringValue = mode?.detail ?? "Your own mix of the settings below."
-        (settingsControls[Setting.resolution.rawValue] as? NSPopUpButton)?.selectItem(at: outputRes)
+        let s = renderer.settings, m = settingsModel
+        m.mode = PlayMode.current(s)
+        m.resolution = outputRes
         if resolutionNote.isEmpty {
             let d = metalView.metalLayer.drawableSize
             resolutionNote = "Drawing \(Int(min(d.width, d.height * 16 / 9)))×\(Int(min(d.height, d.width * 9 / 16)))"
         }
-        resNoteLabel?.stringValue = resolutionNote
-        set(.upscale, s.upscale)
-        (settingsControls[Setting.sharpness.rawValue] as? NSSlider)?.doubleValue = Double(s.sharpness)
-        (settingsControls[Setting.shadows.rawValue] as? NSSlider)?.doubleValue = Double(s.shadows)
-        set(.frameGen, s.frameGen)
-        (settingsControls[Setting.engine.rawValue] as? NSPopUpButton)?.selectItem(at: s.aiFrameGen ? 0 : 1)
-        settingsControls[Setting.engine.rawValue]?.isEnabled = s.frameGen
-        set(.fps120, s.fps120)
-        settingsControls[Setting.fps120.rawValue]?.isEnabled = s.frameGen
-        set(.compare, s.compare)
-        set(.vsync, metalView.metalLayer.displaySyncEnabled)
-        set(.stats, !statsLabel.isHidden)
-        set(.graph, !pacingGraph.isHidden)
-        set(.markers, renderer.showMarkers)
+        m.resolutionNote = resolutionNote
+        m.upscale = s.upscale
+        m.sharpness = Double(s.sharpness)
+        m.shadows = Double(s.shadows)
+        m.frameGen = s.frameGen
+        m.aiEngine = s.aiFrameGen
+        m.fps120 = s.fps120
+        m.screenHz = window.screen?.maximumFramesPerSecond ?? 60
+        m.compare = s.compare
+        m.vsync = metalView.metalLayer.displaySyncEnabled
+        m.stats = !statsLabel.isHidden
+        m.graph = !pacingGraph.isHidden
+        m.markers = renderer.showMarkers
+        m.hasSource = source != nil
+    }
+
+    /// The live line at the top of Settings: source, game frame rate and what reaches the screen.
+    private func refreshSettingsStatus(_ st: StatsSnapshot) {
+        guard let panel = settingsPanel, panel.isVisible else { return }
+        let m = settingsModel
+        m.sourceName = source?.displayName ?? "No source"
+        m.hasSource = source != nil
+        m.aiAvailable = st.aiAvailable
+        m.live = source != nil && !noSignal && st.inputSize.0 > 0
+        if m.live {
+            let game = Int(st.uniqueFPS.rounded()), shown = Int(st.presentedFPS.rounded())
+            m.statusLine = "Game \(game) fps → showing \(shown) fps · \(st.outputSize.0)×\(st.outputSize.1)"
+        } else {
+            m.statusLine = source == nil ? "Choose a source from the Source menu" : "Waiting for a picture"
+        }
     }
 
     // MARK: Stats overlay
 
     private func refreshStats() {
         let st = renderer.takeSnapshot()
+        refreshSettingsStatus(st)
         let logStats = ProcessInfo.processInfo.environment["LUCENT_STATS_LOG"] != nil
         guard !statsLabel.isHidden || logStats else { return }
         let s = renderer.settings
