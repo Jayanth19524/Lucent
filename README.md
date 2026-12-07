@@ -5,6 +5,12 @@ such as PS Remote Play, chiaki-ng or Moonlight) through a low-latency Metal pipe
 
 NV12 → RGB (GPU) → repeat detection → AI frame generation (RIFE, Core ML) → MetalFX spatial upscale → contrast-adaptive sharpen → screen
 
+## Architecture
+
+![Lucent architecture](architecture/architecture.svg)
+
+The diagram shows the class layout of the code restructure in progress; the restructured code lands in a later commit.
+
 ## Build and run
 
 ```bash

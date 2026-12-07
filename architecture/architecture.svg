@@ -1,0 +1,201 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1240 790" width="100%" role="img" aria-labelledby="t d">
+  <title id="t">Lucent: animated architecture</title>
+  <desc id="d">A console frame enters through a capture card, is converted on the GPU, checked for repeats, gets AI in-between frames, is upscaled and shown on an even beat. The app layer below owns settings and windows.</desc>
+  <defs>
+    <pattern id="grid" width="28" height="28" patternUnits="userSpaceOnUse">
+      <path d="M 28 0 L 0 0 0 28" fill="none" stroke="#e2e8f0" stroke-width="0.8"/>
+    </pattern>
+    <linearGradient id="gBlue" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#f0f7ff"/><stop offset="1" stop-color="#e0edff"/></linearGradient>
+    <linearGradient id="gViolet" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#f6f2ff"/><stop offset="1" stop-color="#ebe3ff"/></linearGradient>
+    <linearGradient id="gGreen" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#effcf4"/><stop offset="1" stop-color="#dcf5e6"/></linearGradient>
+    <linearGradient id="gAmber" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#fff8ec"/><stop offset="1" stop-color="#ffeccc"/></linearGradient>
+    <linearGradient id="gRed" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#fff3f3"/><stop offset="1" stop-color="#ffe2e2"/></linearGradient>
+    <linearGradient id="gSlate" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#ffffff"/><stop offset="1" stop-color="#f1f5f9"/></linearGradient>
+    <filter id="shadow" x="-10%" y="-10%" width="120%" height="130%">
+      <feDropShadow dx="0" dy="2" stdDeviation="3" flood-color="#0f172a" flood-opacity="0.07"/>
+    </filter>
+    <style>
+      text { font-family: -apple-system, BlinkMacSystemFont, 'SF Pro Text', 'Segoe UI', Roboto, Helvetica, Arial, sans-serif; fill: #0f172a; }
+      .h1 { font-size: 22px; font-weight: 800; letter-spacing: -0.02em; }
+      .lead { font-size: 13px; fill: #475569; }
+      .h2 { font-size: 15px; font-weight: 700; }
+      .sub { font-size: 12px; fill: #475569; }
+      .tag { font-family: 'SF Mono', ui-monospace, Menlo, monospace; font-size: 10px; font-weight: 700; letter-spacing: 0.06em; }
+      .chip { font-family: 'SF Mono', ui-monospace, Menlo, monospace; font-size: 10.5px; font-weight: 600; }
+      .num { font-size: 12px; font-weight: 800; fill: #ffffff; }
+      .legend { font-size: 11.5px; fill: #475569; }
+      .card { filter: url(#shadow); }
+      .wire { fill: none; stroke: #cbd5e1; stroke-width: 2; }
+      .flow { fill: none; stroke-width: 2.4; stroke-linecap: round; stroke-dasharray: 7 11; animation: flow 2.6s linear infinite; }
+      .ctrl { fill: none; stroke: #a78bfa; stroke-width: 1.6; stroke-dasharray: 5 6; }
+      .meas { fill: none; stroke: #4ade80; stroke-width: 1.6; stroke-dasharray: 2 5; stroke-linecap: round; }
+      @keyframes flow { to { stroke-dashoffset: -36; } }
+      @media (prefers-reduced-motion: reduce) { .flow { animation: none; } .dot { display: none; } }
+    </style>
+  </defs>
+
+  <!-- canvas -->
+  <rect width="1240" height="790" rx="16" fill="#f8fafc"/>
+  <rect width="1240" height="790" rx="16" fill="url(#grid)"/>
+  <rect x="0.75" y="0.75" width="1238.5" height="788.5" rx="15.5" fill="none" stroke="#e2e8f0" stroke-width="1.5"/>
+
+  <!-- header -->
+  <text x="32" y="50" class="h1">Lucent · real-time AI frame generation on Apple Silicon</text>
+  <text x="32" y="74" class="lead">A console at 30 fps in, a smooth 60 or 120 fps picture out. Follow the blue dot: capture → convert → detect repeats → AI in-betweens → upscale → paced display.</text>
+
+  <!-- ============ wires (static base) ============ -->
+  <path d="M162,208 L162,248" class="wire"/>
+  <path d="M292,304 L318,304 L318,176 L356,176" class="wire"/>
+  <path d="M600,206 L600,216 M600,276 L600,286 M600,346 L600,356 M600,416 L600,426" class="wire"/>
+  <path d="M380,486 L380,494 L878,494 L878,160 L900,160" class="wire"/>
+
+  <!-- ============ wires (animated) ============ -->
+  <path d="M162,208 L162,248" class="flow" stroke="#3b82f6"/>
+  <path d="M292,304 L318,304 L318,176 L356,176" class="flow" stroke="#3b82f6"/>
+  <path d="M380,486 L380,494 L878,494 L878,160 L900,160" class="flow" stroke="#3b82f6"/>
+
+  <!-- control (settings, main thread) and measurement wires -->
+  <path d="M162,576 L162,496" class="ctrl"/>
+  <path d="M486,576 L486,500" class="ctrl"/>
+  <path d="M860,296 L900,296" class="meas"/>
+
+  <!-- ============ LEFT: capture ============ -->
+  <g class="card">
+    <rect x="32" y="112" width="260" height="96" rx="12" fill="url(#gAmber)" stroke="#fbbf24"/>
+  </g>
+  <text x="50" y="136" class="tag" fill="#b45309">INPUT</text>
+  <text x="50" y="160" class="h2">PS5 → capture card</text>
+  <text x="50" y="180" class="sub">HDMI into a USB card, or any window</text>
+  <text x="50" y="197" class="chip" fill="#b45309">1080p · 60 Hz · game at 30 fps</text>
+
+  <g class="card">
+    <rect x="32" y="248" width="260" height="112" rx="12" fill="url(#gBlue)" stroke="#93c5fd"/>
+  </g>
+  <text x="50" y="272" class="tag" fill="#1d4ed8">CAPTURE · Capture/</text>
+  <text x="50" y="296" class="h2">FrameSource</text>
+  <text x="50" y="316" class="sub">Card: AVFoundation, NV12</text>
+  <text x="50" y="334" class="sub">Window: ScreenCaptureKit, BGRA</text>
+  <text x="50" y="351" class="chip" fill="#1d4ed8">one protocol, two sources</text>
+
+  <g class="card">
+    <rect x="32" y="400" width="260" height="96" rx="12" fill="url(#gSlate)" stroke="#cbd5e1"/>
+  </g>
+  <text x="50" y="424" class="tag" fill="#475569">WATCHDOG</text>
+  <text x="50" y="448" class="h2">SourceController</text>
+  <text x="50" y="468" class="sub">Switches sources and reconnects</text>
+  <text x="50" y="485" class="sub">after unplug or lost signal</text>
+
+  <!-- ============ CENTER: render pipeline ============ -->
+  <rect x="340" y="112" width="520" height="388" rx="14" fill="#ffffff" fill-opacity="0.6" stroke="#cbd5e1" stroke-dasharray="4 5"/>
+  <text x="356" y="134" class="tag" fill="#64748b">RENDER QUEUE · Pipeline/Renderer · newest frame wins</text>
+
+  <g class="card"><rect x="356" y="146" width="488" height="60" rx="10" fill="url(#gBlue)" stroke="#93c5fd"/></g>
+  <circle cx="380" cy="176" r="11" fill="#3b82f6"/><text x="380" y="180.5" class="num" text-anchor="middle">1</text>
+  <text x="402" y="172" class="h2">CaptureConverter</text>
+  <text x="402" y="192" class="sub">YUV → RGB on the GPU, keeps the last 4 frames</text>
+  <text x="830" y="172" class="chip" fill="#1d4ed8" text-anchor="end">Metal</text>
+
+  <g class="card"><rect x="356" y="216" width="488" height="60" rx="10" fill="url(#gBlue)" stroke="#93c5fd"/></g>
+  <circle cx="380" cy="246" r="11" fill="#3b82f6"/><text x="380" y="250.5" class="num" text-anchor="middle">2</text>
+  <text x="402" y="242" class="h2">RepeatDetector</text>
+  <text x="402" y="262" class="sub">New game frame, or a repeat of the last one?</text>
+  <text x="830" y="242" class="chip" fill="#1d4ed8" text-anchor="end">noise-aware</text>
+
+  <g class="card"><rect x="356" y="286" width="488" height="60" rx="10" fill="url(#gViolet)" stroke="#c4b5fd"/></g>
+  <circle cx="380" cy="316" r="11" fill="#8b5cf6"/><text x="380" y="320.5" class="num" text-anchor="middle">3</text>
+  <text x="402" y="312" class="h2">FrameGenEngine</text>
+  <text x="402" y="332" class="sub">RIFE 4.25 makes the in-between frames</text>
+  <text x="830" y="312" class="chip" fill="#6d28d9" text-anchor="end">Core ML</text>
+
+  <g class="card"><rect x="356" y="356" width="488" height="60" rx="10" fill="url(#gGreen)" stroke="#86efac"/></g>
+  <circle cx="380" cy="386" r="11" fill="#22c55e"/><text x="380" y="390.5" class="num" text-anchor="middle">4</text>
+  <text x="402" y="382" class="h2">Presenter</text>
+  <text x="402" y="402" class="sub">Upscale, sharpen, lift shadows, letterbox</text>
+  <text x="830" y="382" class="chip" fill="#15803d" text-anchor="end">MetalFX</text>
+
+  <g class="card"><rect x="356" y="426" width="488" height="60" rx="10" fill="url(#gBlue)" stroke="#93c5fd"/></g>
+  <circle cx="380" cy="456" r="11" fill="#3b82f6"/><text x="380" y="460.5" class="num" text-anchor="middle">5</text>
+  <text x="402" y="452" class="h2">DisplayPacer</text>
+  <text x="402" y="472" class="sub">Shows every frame on an even beat</text>
+  <text x="830" y="452" class="chip" fill="#1d4ed8" text-anchor="end">display link</text>
+
+  <!-- ============ RIGHT: output ============ -->
+  <g class="card">
+    <rect x="900" y="112" width="308" height="96" rx="12" fill="url(#gBlue)" stroke="#93c5fd"/>
+  </g>
+  <text x="918" y="136" class="tag" fill="#1d4ed8">OUTPUT</text>
+  <text x="918" y="160" class="h2">Screen · 60 or 120 fps</text>
+  <text x="918" y="180" class="sub">Real and AI frames in an even rhythm</text>
+  <text x="918" y="197" class="chip" fill="#1d4ed8">1080p · 1440p · 4K · full screen</text>
+
+  <g class="card">
+    <rect x="900" y="248" width="308" height="96" rx="12" fill="url(#gGreen)" stroke="#86efac"/>
+  </g>
+  <text x="918" y="272" class="tag" fill="#15803d">MEASURED, NEVER ESTIMATED</text>
+  <text x="918" y="296" class="h2">PipelineStats</text>
+  <text x="918" y="316" class="sub">fps, GPU ms, AI ms, capture → screen</text>
+  <text x="918" y="333" class="chip" fill="#15803d">stats overlay · pacing graph</text>
+
+  <g class="card">
+    <rect x="900" y="384" width="308" height="112" rx="12" fill="url(#gRed)" stroke="#fca5a5"/>
+  </g>
+  <text x="918" y="408" class="tag" fill="#b91c1c">SECURITY</text>
+  <text x="918" y="432" class="h2">Hardened by default</text>
+  <text x="918" y="452" class="sub">Hardened Runtime, camera + audio only</text>
+  <text x="918" y="470" class="sub">No network, models from the signed app</text>
+  <text x="918" y="487" class="chip" fill="#b91c1c">settings and paths validated</text>
+
+  <!-- ============ BOTTOM: app layer ============ -->
+  <rect x="32" y="540" width="1176" height="160" rx="14" fill="#ffffff" fill-opacity="0.6" stroke="#cbd5e1" stroke-dasharray="4 5"/>
+  <text x="48" y="562" class="tag" fill="#64748b">MAIN THREAD · App/ + UI/ + Core/ · your intent → components</text>
+
+  <g class="card"><rect x="48" y="576" width="270" height="108" rx="12" fill="url(#gViolet)" stroke="#c4b5fd"/></g>
+  <text x="66" y="602" class="h2">AppController</text>
+  <text x="66" y="622" class="sub">Builds and wires every part</text>
+  <text x="66" y="640" class="sub">Modes, toggles, menus, pictures</text>
+  <text x="66" y="670" class="chip" fill="#6d28d9">App/</text>
+
+  <g class="card"><rect x="338" y="576" width="270" height="108" rx="12" fill="url(#gSlate)" stroke="#cbd5e1"/></g>
+  <text x="356" y="602" class="h2">MainWindowController</text>
+  <text x="356" y="622" class="sub">Metal view and overlays</text>
+  <text x="356" y="640" class="sub">Stats, toasts, pacing graph</text>
+  <text x="356" y="670" class="chip" fill="#475569">UI/</text>
+
+  <g class="card"><rect x="628" y="576" width="270" height="108" rx="12" fill="url(#gSlate)" stroke="#cbd5e1"/></g>
+  <text x="646" y="602" class="h2">SettingsWindow</text>
+  <text x="646" y="622" class="sub">SwiftUI settings panel</text>
+  <text x="646" y="640" class="sub">Every change applies live</text>
+  <text x="646" y="670" class="chip" fill="#475569">UI/</text>
+
+  <g class="card"><rect x="918" y="576" width="274" height="108" rx="12" fill="url(#gAmber)" stroke="#fbbf24"/></g>
+  <text x="936" y="602" class="h2">SettingsStore</text>
+  <text x="936" y="622" class="sub">Typed, range-checked UserDefaults</text>
+  <text x="936" y="640" class="sub">Play mode presets, resolutions</text>
+  <text x="936" y="670" class="chip" fill="#b45309">Core/</text>
+
+  <!-- ============ moving dots (drawn last, slow) ============ -->
+  <g class="dot">
+    <circle r="6" fill="#3b82f6" stroke="#ffffff" stroke-width="2">
+      <animateMotion dur="11s" repeatCount="indefinite" path="M162,160 L162,304 L318,304 L318,176 L380,176 L380,494 L878,494 L878,160 L900,160"/>
+    </circle>
+    <circle r="6" fill="#8b5cf6" stroke="#ffffff" stroke-width="2" opacity="0">
+      <set attributeName="opacity" to="1" begin="5.5s"/>
+      <animateMotion dur="11s" begin="5.5s" repeatCount="indefinite" path="M380,316 L380,494 L878,494 L878,160 L900,160"/>
+    </circle>
+    <circle r="4.5" fill="#a78bfa">
+      <animateMotion dur="7s" repeatCount="indefinite" path="M486,576 L486,500"/>
+    </circle>
+  </g>
+
+  <!-- ============ legend + footer ============ -->
+  <circle cx="40" cy="730" r="6" fill="#3b82f6" stroke="#fff" stroke-width="2"/>
+  <text x="54" y="734" class="legend">game frame (real)</text>
+  <circle cx="190" cy="730" r="6" fill="#8b5cf6" stroke="#fff" stroke-width="2"/>
+  <text x="204" y="734" class="legend">AI in-between frame</text>
+  <path d="M352,730 L384,730" class="ctrl"/>
+  <text x="392" y="734" class="legend">settings and control</text>
+  <path d="M540,730 L572,730" class="meas"/>
+  <text x="580" y="734" class="legend">measurements</text>
+  <text x="1208" y="734" class="legend" text-anchor="end">Threads: capture → render queue → display link · UI on main</text>
+  <text x="32" y="768" class="legend">Lucent · MIT · github.com/Jayanth19524/Lucent</text>
+</svg>
